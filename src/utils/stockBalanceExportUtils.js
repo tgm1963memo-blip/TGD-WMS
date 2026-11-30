@@ -23,11 +23,21 @@ export function splitBalanceByLocation(totalBoxes, totalWeight, allocations = []
     .filter((a) => a.active && Number(a.remainingBoxes ?? 0) > 0)
     .sort((a, b) => byNaturalText(a.palletCode, b.palletCode));
 
-  const rows = pallets.map((a) => {
-    const palletBoxes = Number(a.remainingBoxes);
-    const palletWeight = a.remainingWeight != null ? Number(a.remainingWeight) : palletBoxes * kgPerBox;
-    return { location: a.palletCode, boxes: palletBoxes, weight: round2(palletWeight) };
-  });
+  // The lot balance deducts every withdrawal not cancelled, even one not
+  // picked yet, while pallets only lose what was picked. When the pallets
+  // hold more than the balance, take the excess off the first pallets (the
+  // order picking consumes them) so the lot's rows never sum past it.
+  let excess = Math.max(0, pallets.reduce((s, a) => s + Number(a.remainingBoxes), 0) - boxes);
+  const rows = [];
+  for (const a of pallets) {
+    const fullBoxes = Number(a.remainingBoxes);
+    const taken = Math.min(excess, fullBoxes);
+    excess -= taken;
+    const palletBoxes = fullBoxes - taken;
+    if (palletBoxes <= 0) continue;
+    const fullWeight = a.remainingWeight != null ? Number(a.remainingWeight) : fullBoxes * kgPerBox;
+    rows.push({ location: a.palletCode, boxes: palletBoxes, weight: round2(fullWeight * (palletBoxes / fullBoxes)) });
+  }
 
   const palletBoxes = rows.reduce((s, r) => s + r.boxes, 0);
   const remainderBoxes = boxes - palletBoxes;

@@ -35,4 +35,28 @@ describe('splitBalanceByLocation', () => {
     const rows = splitBalanceByLocation(3, 10, [pallet('B-01', 1), pallet('B-02', 1), pallet('B-03', 1)]);
     expect(rows.reduce((s, r) => s + r.weight, 0)).toBeCloseTo(10, 10);
   });
+
+  it('never sums past the lot balance when pallets still hold stock already deducted from it', () => {
+    // Real case FR261111007 (export 2026-11-28): balance 40 boxes / 200 kg,
+    // pallet 42-L-18-02 still read 100 because the withdrawals never
+    // recorded a pallet pick.
+    expect(splitBalanceByLocation(40, 200, [pallet('42-L-18-02', 100)]))
+      .toEqual([{ location: '42-L-18-02', boxes: 40, weight: 200 }]);
+  });
+
+  it('takes the excess off the first pallets and drops the ones it empties', () => {
+    // Real case FR260831036: balance 80 boxes, pallets 400 + 400 + 280.
+    const rows = splitBalanceByLocation(80, 400, [
+      pallet('42-R-14-11', 280), pallet('42-R-14-09', 400), pallet('42-R-14-10', 400),
+    ]);
+    expect(rows).toEqual([{ location: '42-R-14-11', boxes: 80, weight: 400 }]);
+  });
+
+  it("scales a trimmed pallet's own recorded kg", () => {
+    const rows = splitBalanceByLocation(150, 900, [pallet('C-01', 100, 600), pallet('C-02', 100, 600)]);
+    expect(rows).toEqual([
+      { location: 'C-01', boxes: 50, weight: 300 },
+      { location: 'C-02', boxes: 100, weight: 600 },
+    ]);
+  });
 });
