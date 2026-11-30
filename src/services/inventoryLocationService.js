@@ -4,37 +4,55 @@ import { buildPalletCode } from '../utils/locationCodeUtils.js';
 export const canManageInventoryLocation = (role) => ['admin', 'warehouse_admin', 'warehouse_manager'].includes(role);
 const PAGE_SIZE = 1000;
 
-async function collect(query) {
+async function collect(query, orderBy = 'id') {
   const result = [];
   for (let from = 0; ; from += PAGE_SIZE) {
-    const { data, error } = await query().order('id').range(from, from + PAGE_SIZE - 1);
+    const { data, error } = await query().order(orderBy).range(from, from + PAGE_SIZE - 1);
     if (error) throw error;
     result.push(...(data ?? []));
     if (!data || data.length < PAGE_SIZE) return result;
   }
 }
 
-async function readAllocations(field, ids) {
-  if (!supabase) throw new Error('Supabase client is not configured');
+async function collectByChunks(ids, buildQuery, orderBy) {
   const rows = [];
   const uniqueIds = [...new Set(ids)];
   for (let start = 0; start < uniqueIds.length; start += 150) {
-    rows.push(...await collect(() => supabase.from('tgd_customer_deposit_line_locations')
-      .select('id, line_id, location_id, pallet_no, boxes, weight, tgd_locations(location_code, display_name)')
-      .in(field, uniqueIds.slice(start, start + 150))));
+    rows.push(...await collect(() => buildQuery(uniqueIds.slice(start, start + 150)), orderBy));
   }
-  const picked = new Map();
-  for (let start = 0; start < rows.length; start += 150) {
-    const picks = await collect(() => supabase.from('tgd_customer_withdrawal_line_pallet_picks')
-      .select('id, deposit_line_location_id, boxes, weight')
-      .in('deposit_line_location_id', rows.slice(start, start + 150).map(row => row.id)));
-    for (const pick of picks) {
-      const total = picked.get(pick.deposit_line_location_id) ?? { boxes: 0, weight: 0 };
-      total.boxes += Number(pick.boxes ?? 0);
-      total.weight += Number(pick.weight ?? 0);
-      picked.set(pick.deposit_line_location_id, total);
-    }
-  }
+  return rows;
+}
+
+// Picked quantity per allocation from tgd_deposit_line_location_picked
+// (migration 20260928100000), the same source the warehouse layout uses: the
+// real pallet picks plus withdrawals that never recorded a pallet pick,
+// spread over the line's pallets. Reading only the raw pallet picks left every
+// withdrawal made without pallet scanning on its pallet forever, so the
+// "แยก Location" export summed higher than the lot balance.
+//
+// Filtered by line_id (the view's window partition, so the filter reaches
+// the base tables). Retried once since the view is heavy; a second failure
+// throws rather than falling back to the raw pallet picks, which would show
+// stock that has already left as still on the pallet.
+async function readPicked(rows) {
+  const lineIds = rows.map(row => row.line_id);
+  const read = () => collectByChunks(lineIds, chunk => supabase.from('tgd_deposit_line_location_picked')
+    .select('allocation_id, picked_boxes, picked_weight')
+    .in('line_id', chunk), 'allocation_id');
+  let view;
+  try { view = await read(); } catch { view = await read(); }
+  return new Map(view.map(row => [row.allocation_id, {
+    boxes: Number(row.picked_boxes ?? 0),
+    weight: Number(row.picked_weight ?? 0),
+  }]));
+}
+
+async function readAllocations(field, ids) {
+  if (!supabase) throw new Error('Supabase client is not configured');
+  const rows = await collectByChunks(ids, chunk => supabase.from('tgd_customer_deposit_line_locations')
+    .select('id, line_id, location_id, pallet_no, boxes, weight, tgd_locations(location_code, display_name)')
+    .in(field, chunk));
+  const picked = rows.length ? await readPicked(rows) : new Map();
   return rows.map(row => {
     const total = picked.get(row.id) ?? { boxes: 0, weight: 0 };
     const boxes = row.boxes == null ? null : Number(row.boxes);
