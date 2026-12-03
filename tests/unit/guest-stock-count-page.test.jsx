@@ -83,6 +83,22 @@ describe('GuestStockCountPage', () => {
     expect(mocks.info).not.toHaveBeenCalled();
   });
 
+  it('shows rows other helpers saved, but not its own, as already counted by someone else', async () => {
+    localStorage.setItem('tgd_count_guest_tok1', JSON.stringify({ guestKey: 'key1', name: 'สมชาย' }));
+    mocks.context.mockResolvedValue({ data: { ...context, lines: [
+      { location_id: 'loc1', allocation_id: 'a1', result: 'MATCH', counted_at: '2026-12-03T03:42:00Z', counted_by_guest_id: 'g2', counted_by_name: 'น้อย' },
+      { location_id: 'loc2', allocation_id: 'a2', result: 'MATCH', counted_at: '2026-12-03T03:50:00Z', counted_by_guest_id: 'g1', counted_by_name: 'สมชาย · บัญชี' },
+    ] }, error: null });
+    renderAt();
+    const rows = await screen.findAllByTestId('stock-count-row');
+    fireEvent.click(rows[0]);
+    expect(await screen.findByTestId('stock-count-row-counted-by-other')).toHaveTextContent('แถวนี้ น้อย (ผู้ช่วย) บันทึกไว้แล้วเมื่อ');
+    fireEvent.click(screen.getByRole('button', { name: 'ย้อนกลับ' }));
+    fireEvent.click((await screen.findAllByTestId('stock-count-row'))[1]);
+    await screen.findByText('Bacon');
+    expect(screen.queryByTestId('stock-count-row-counted-by-other')).toBeNull();
+  });
+
   it('explains a closed or unknown link', async () => {
     mocks.info.mockResolvedValue({ data: { valid: false, reason: 'ลิงก์นี้ถูกปิดแล้ว' }, error: null });
     renderAt();

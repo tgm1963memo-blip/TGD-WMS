@@ -585,7 +585,11 @@ begin
         'allocation_id', cl.allocation_id, 'pallet_no', cl.pallet_no,
         'tracking_code', cl.tracking_code, 'product_name', cl.product_name,
         'counted_boxes', cl.counted_boxes, 'counted_weight', cl.counted_weight,
-        'result', cl.result, 'note', cl.note
+        'result', cl.result, 'note', cl.note, 'counted_at', cl.counted_at,
+        -- Who saved it, so a helper is warned before overwriting someone
+        -- else's row. Staff show by the part before @, never the full email.
+        'counted_by_guest_id', cl.counted_by_guest_id,
+        'counted_by_name', coalesce(cl.counted_by_name, nullif(split_part(coalesce(cl.counted_by_email, ''), '@', 1), ''))
       ))
       from public.tgd_location_count_lines cl
       where cl.session_id = v_invite.session_id

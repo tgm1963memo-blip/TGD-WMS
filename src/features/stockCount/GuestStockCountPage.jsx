@@ -26,12 +26,17 @@ export function buildGuestCountApi(token, guestKey, onInvalid) {
     if (error && onInvalid) onInvalid(error.message ?? '');
     return error;
   };
+  // Known once the context loads; lets the screen tell this helper's own
+  // saved rows from everyone else's.
+  let guestId = null;
   return {
     isGuest: true,
     showPhotos: false,
+    isMine: (line) => Boolean(guestId) && line.counted_by_guest_id === guestId,
     async load() {
       const { data, error } = await getGuestCountContext(token, guestKey);
       if (error) { fail(error); return { locations: [], session: null, error }; }
+      guestId = data.guest?.id ?? null;
       return {
         session: data.session,
         locations: (data.locations ?? []).map((l) => ({ id: l.id, code: l.code, displayName: l.display_name ?? null })),

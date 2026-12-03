@@ -24,6 +24,27 @@ import { useOnlineStatus } from '../../hooks/useOnlineStatus.js';
 
 const SEARCH_MIN_CHARS = 3;
 const SEARCH_DEBOUNCE_MS = 350;
+// Several people count the same session at once (staff + invited helpers):
+// re-read what has been saved this often so row statuses stay current.
+export const LIVE_REFRESH_MS = 30_000;
+
+export function countedByName(line) {
+  if (line?.counted_by_guest_id) return `${line.counted_by_name ?? 'ผู้ช่วย'} (ผู้ช่วย)`;
+  return line?.counted_by_name || (line?.counted_by_email ? String(line.counted_by_email).split('@')[0] : 'คนอื่น');
+}
+
+// Most recent saved line on a location that someone other than this
+// counter recorded, or null.
+export function latestOtherCount(lines, locationId, isMine) {
+  return (lines ?? [])
+    .filter((l) => l.location_id === locationId && !isMine(l))
+    .sort((a, b) => String(b.counted_at ?? '').localeCompare(String(a.counted_at ?? '')))[0] ?? null;
+}
+
+function formatClock(value) {
+  if (!value) return '';
+  try { return new Date(value).toLocaleTimeString('th-TH', { hour: '2-digit', minute: '2-digit' }); } catch { return ''; }
+}
 
 export function matchesTrackingQuery(trackingCode, query) {
   const q = String(query ?? '').trim().toUpperCase();
@@ -288,9 +309,13 @@ function PalletCard({ pallet, locationCode, photo, entry, onChange, highlighted,
 export function StockCountWorkflow({ onBack }) {
   const { activeProfile } = useHandheldAuth();
   const actorId = activeProfile?.id ?? null;
+  const actorEmail = activeProfile?.email ?? null;
   const api = useMemo(() => ({
     isGuest: false,
     showPhotos: true,
+    isMine: (line) => (actorId
+      ? line.counted_by_profile_id === actorId
+      : !line.counted_by_guest_id && Boolean(actorEmail) && line.counted_by_email === actorEmail),
     async load() {
       const [locRes, openRes] = await Promise.all([getActiveLocations(), getOpenLocationCountSession()]);
       return { locations: locRes?.data ?? [], session: openRes?.data ?? null, error: openRes?.error ?? null };
@@ -301,7 +326,7 @@ export function StockCountWorkflow({ onBack }) {
     expected: (locationId) => getLocationCountExpected(locationId),
     record: (sessionId, locationId, results) => recordLocationCountRow(sessionId, locationId, results, actorId),
     search: (sessionId, query, { room = null, side = null } = {}) => searchLocationCountTracking(sessionId, query, { room, side }),
-  }), [actorId]);
+  }), [actorId, actorEmail]);
   return <StockCountScreen api={api} onBack={onBack} />;
 }
 
@@ -407,6 +432,21 @@ export function StockCountScreen({ api, onBack }) {
   useEffect(() => {
     if (hasExtraForm) extraFormRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
   }, [hasExtraForm]);
+
+  // Keep row statuses current while others count the same session; also
+  // refresh as soon as the phone comes back to this tab.
+  useEffect(() => {
+    if (!session?.id) return undefined;
+    const tick = () => {
+      if (document.visibilityState === 'hidden' || navigator.onLine === false) return;
+      refreshCountedLines(session.id);
+    };
+    const timer = setInterval(tick, LIVE_REFRESH_MS);
+    const onVisible = () => { if (document.visibilityState === 'visible') tick(); };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => { clearInterval(timer); document.removeEventListener('visibilitychange', onVisible); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [session?.id]);
 
   const { trigger: openScanner, el: scannerEl } = useCameraScanner((value) => handleScan(value));
 
@@ -550,6 +590,16 @@ export function StockCountScreen({ api, onBack }) {
     }
     if (!isOnline) { setError('ออฟไลน์อยู่ — ข้อมูลที่กรอกถูกเก็บไว้ในเครื่องแล้ว กรุณาบันทึกอีกครั้งเมื่อมีสัญญาณ'); return; }
     setBusy(true); setError('');
+    // Someone else may have saved this row since it was opened: re-read and ask.
+    const fresh = await api.lines(session.id);
+    if (!fresh.error) {
+      setCountedLines(fresh.data ?? []);
+      const other = latestOtherCount(fresh.data, currentLocation.id, api.isMine);
+      if (other && !window.confirm(`แถวนี้ ${countedByName(other)} นับไปแล้วเมื่อ ${formatClock(other.counted_at)} — บันทึกทับไหม?`)) {
+        setBusy(false);
+        return;
+      }
+    }
     const results = buildCountResults(pallets, entries, extras);
     const { error: e } = await api.record(session.id, currentLocation.id, results);
     setBusy(false);
@@ -613,11 +663,19 @@ export function StockCountScreen({ api, onBack }) {
   // ── Row screen ──────────────────────────────────────────────
   if (currentLocation) {
     const notInRow = Boolean(rowQueryTrim) && !palletsLoading && visiblePallets.length === 0;
+    const otherOnRow = latestOtherCount(countedLines, currentLocation.id, api.isMine);
     return page(
       <>
         <TopBar title={`นับ ${currentLocation.code}`} subtitle={`${session?.count_no ?? ''} · นับแล้ว ${doneCount}/${pallets.length} พาเลท`} onBack={closeLocation} />
         <div data-testid="stock-count-scroll" style={{ flex: 1, minHeight: 0, overflowY: 'auto', WebkitOverflowScrolling: 'touch', padding: '16px 12px 140px' }}>
           {banner}
+          {otherOnRow && (
+            <div data-testid="stock-count-row-counted-by-other" style={{ padding: '10px 14px', background: 'var(--color-warning-soft)', border: '1.5px solid #fcd34d', borderRadius: 14, color: 'var(--color-warning-strong)', fontSize: 13, fontWeight: 700, marginBottom: 12 }}>
+              <IconLabel icon={AlertTriangle} size={16} gap={6}>
+                แถวนี้ {countedByName(otherOnRow)} บันทึกไว้แล้วเมื่อ {formatClock(otherOnRow.counted_at)} — ถ้าบันทึกอีกครั้งจะแทนที่ผลเดิม
+              </IconLabel>
+            </div>
+          )}
           <div style={{ marginBottom: 12 }}>
             <SearchField id="stock-count-row-search" testId="stock-count-row-search" label="ค้นหารหัสติดตามในแถวนี้"
               placeholder="ค้นหารหัสติดตาม / เลขท้าย" value={rowQuery} onChange={setRowQuery} onScan={openScanner}

@@ -133,6 +133,8 @@ describe('StockCountWorkflow invite link', () => {
     };
     mocks.createInvite.mockResolvedValue({ data: invite, error: null });
     render(<StockCountWorkflow onBack={() => {}} />);
+    // The sheet starts on the room/side chosen on the home screen (auto-picked here).
+    await screen.findAllByTestId('stock-count-row');
 
     fireEvent.click(await screen.findByTestId('stock-count-invite-open'));
     const dialog = await screen.findByRole('dialog', { name: 'ชวนคนช่วยนับ' });
@@ -143,5 +145,83 @@ describe('StockCountWorkflow invite link', () => {
     expect(await within(dialog).findByTestId('stock-count-invite-url')).toHaveTextContent('/count/tok123');
     expect(within(dialog).getByText('สมชาย')).toBeInTheDocument();
     expect(within(dialog).getByText('นับแล้ว 4 แถว · ล่าสุด 31-L-09')).toBeInTheDocument();
+  });
+});
+
+describe('StockCountWorkflow with several counters', () => {
+  const otherLine = {
+    location_id: 'loc1', allocation_id: 'a1', result: 'MATCH', counted_boxes: 100, counted_weight: 500,
+    counted_by_profile_id: 'p2', counted_by_email: 'somchai@x', counted_at: '2026-12-03T03:42:00Z',
+  };
+
+  async function countBothPallets() {
+    fireEvent.click((await screen.findAllByTestId('stock-count-row'))[0]);
+    await screen.findByText('Bacon');
+    screen.getAllByTestId('stock-count-pallet-card').forEach((card) => fireEvent.click(within(card).getByRole('button', { name: 'ตรง' })));
+  }
+
+  it('asks before overwriting a row someone else saved meanwhile', async () => {
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
+    render(<StockCountWorkflow onBack={() => {}} />);
+    await countBothPallets();
+
+    mocks.lines.mockResolvedValue({ data: [otherLine], error: null });
+    fireEvent.click(screen.getByTestId('stock-count-save-row'));
+    await waitFor(() => expect(confirm).toHaveBeenCalledWith(expect.stringMatching(/^แถวนี้ somchai นับไปแล้วเมื่อ .+ — บันทึกทับไหม\?$/)));
+    expect(mocks.record).not.toHaveBeenCalled();
+    expect(await screen.findByTestId('stock-count-row-counted-by-other')).toHaveTextContent('somchai');
+
+    confirm.mockReturnValue(true);
+    fireEvent.click(screen.getByTestId('stock-count-save-row'));
+    await waitFor(() => expect(mocks.record).toHaveBeenCalledTimes(1));
+    confirm.mockRestore();
+  });
+
+  it('does not ask when the earlier save was this counter\'s own', async () => {
+    const confirm = vi.spyOn(window, 'confirm');
+    render(<StockCountWorkflow onBack={() => {}} />);
+    await countBothPallets();
+    mocks.lines.mockResolvedValue({ data: [{ ...otherLine, counted_by_profile_id: 'p1', counted_by_email: 'staff@x' }], error: null });
+    fireEvent.click(screen.getByTestId('stock-count-save-row'));
+    await waitFor(() => expect(mocks.record).toHaveBeenCalledTimes(1));
+    expect(confirm).not.toHaveBeenCalled();
+    confirm.mockRestore();
+  });
+
+  it('refreshes saved rows every 30 seconds', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      render(<StockCountWorkflow onBack={() => {}} />);
+      const [row] = await screen.findAllByTestId('stock-count-row');
+      expect(row).toHaveStyle({ background: '#ffffff' });
+      const callsBefore = mocks.lines.mock.calls.length;
+
+      mocks.lines.mockResolvedValue({ data: [otherLine], error: null });
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(mocks.lines.mock.calls.length).toBe(callsBefore + 1);
+      await waitFor(() => expect(screen.getAllByTestId('stock-count-row')[0]).toHaveStyle({ background: '#ecfdf5' }));
+
+      fireEvent.click(screen.getAllByTestId('stock-count-row')[0]);
+      expect(await screen.findByTestId('stock-count-row-counted-by-other')).toHaveTextContent('แถวนี้ somchai บันทึกไว้แล้วเมื่อ');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe('countedByName / latestOtherCount', () => {
+  it('labels helpers and staff, and picks the newest line by someone else', async () => {
+    const { countedByName, latestOtherCount } = await import('../../src/features/handheld/StockCountWorkflow.jsx');
+    expect(countedByName({ counted_by_guest_id: 'g1', counted_by_name: 'น้อย · บัญชี' })).toBe('น้อย · บัญชี (ผู้ช่วย)');
+    expect(countedByName({ counted_by_email: 'tgc.wh@tgm.co.th' })).toBe('tgc.wh');
+    expect(countedByName({ counted_by_name: 'tgc.wh' })).toBe('tgc.wh');
+    const lines = [
+      { location_id: 'x', counted_at: '2026-12-03T03:00:00Z', counted_by_profile_id: 'p2' },
+      { location_id: 'x', counted_at: '2026-12-03T04:00:00Z', counted_by_profile_id: 'p3' },
+      { location_id: 'x', counted_at: '2026-12-03T05:00:00Z', counted_by_profile_id: 'me' },
+      { location_id: 'y', counted_at: '2026-12-03T06:00:00Z', counted_by_profile_id: 'p2' },
+    ];
+    expect(latestOtherCount(lines, 'x', (l) => l.counted_by_profile_id === 'me').counted_by_profile_id).toBe('p3');
+    expect(latestOtherCount(lines, 'z', () => false)).toBeNull();
   });
 });
