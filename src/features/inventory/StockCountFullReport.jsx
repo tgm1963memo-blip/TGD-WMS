@@ -10,7 +10,7 @@ import { zoneNamesForLocationText } from '../../utils/locationGroupUtils.js';
 // with stock not yet on a pallet, and every counted line -- each marked
 // counted or not. Rows not counted yet show today's stock.
 
-const KIND_LABELS = { PALLET: 'มี Location', UNLOCATED: 'ยังไม่ระบุ Location', UNEXPECTED: 'ไม่อยู่ในระบบ' };
+const KIND_LABELS = { PALLET: 'มี Location', UNLOCATED: 'ยังไม่ระบุ Location', FOUND_ELSEWHERE: 'พบนอกตำแหน่งในระบบ', UNEXPECTED: 'ไม่อยู่ในระบบ' };
 const FILTERS = [
   ['all', 'ทั้งหมด'],
   ['not_counted', 'ยังไม่นับ'],

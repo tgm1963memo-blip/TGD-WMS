@@ -122,12 +122,13 @@ function LotCard({ lot, onSave, busy }) {
   );
 }
 
-export function StockCountUnlocatedScreen({ session, actorId, locations, onBack }) {
+export function StockCountUnlocatedScreen({ session, actorId, locations, onBack, initialQuery = '' }) {
   const [lots, setLots] = useState(null);
   const [error, setError] = useState('');
   const [message, setMessage] = useState('');
-  const [query, setQuery] = useState('');
-  const [filter, setFilter] = useState('todo');
+  const [query, setQuery] = useState(initialQuery);
+  // Opened for one lot (from a search): show it whether counted or not.
+  const [filter, setFilter] = useState(initialQuery ? 'all' : 'todo');
   const [limit, setLimit] = useState(PAGE);
   const [busyId, setBusyId] = useState(null);
 
