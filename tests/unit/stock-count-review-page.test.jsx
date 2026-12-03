@@ -2,7 +2,7 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import { MemoryRouter } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-const mocks = vi.hoisted(() => ({ sessions: vi.fn(), lines: vi.fn(), status: vi.fn(), photos: vi.fn(), download: vi.fn(), search: vi.fn(), invites: vi.fn(), createInvite: vi.fn(), locations: vi.fn(), role: 'warehouse_manager' }));
+const mocks = vi.hoisted(() => ({ sessions: vi.fn(), lines: vi.fn(), status: vi.fn(), photos: vi.fn(), download: vi.fn(), search: vi.fn(), invites: vi.fn(), createInvite: vi.fn(), locations: vi.fn(), plan: vi.fn(), role: 'warehouse_manager' }));
 vi.mock('../../src/features/auth/UserRoleProvider.jsx', () => ({ useUserRole: () => ({ role: mocks.role }) }));
 vi.mock('../../src/services/locationCountService.js', async (importOriginal) => ({
   ...await importOriginal(),
@@ -12,6 +12,7 @@ vi.mock('../../src/services/locationCountService.js', async (importOriginal) => 
   searchLocationCountTracking: mocks.search,
   listLocationCountInvites: mocks.invites,
   createLocationCountInvite: mocks.createInvite,
+  getLocationCountAdjustPlan: mocks.plan,
 }));
 vi.mock('../../src/services/warehouseLayoutService.js', () => ({ getActiveLocations: mocks.locations }));
 vi.mock('../../src/services/customerProductCatalogService.js', () => ({ listCustomerProducts: vi.fn().mockResolvedValue({ data: [] }) }));
@@ -109,5 +110,26 @@ describe('StockCountReviewPage', () => {
     } finally {
       mocks.role = 'warehouse_manager';
     }
+  });
+
+  it('opens "adjust to the count" for a reviewer, not for staff', async () => {
+    mocks.plan.mockResolvedValue({ data: { session_status: 'SUBMITTED', items: [], history: [] }, error: null });
+    const { unmount } = render(<MemoryRouter><StockCountReviewPage /></MemoryRouter>);
+    fireEvent.click(await screen.findByRole('button', { name: 'ดูผล' }));
+    await screen.findByText('Bacon');
+    fireEvent.click(screen.getByTestId('stock-count-open-adjust'));
+    expect(await screen.findByTestId('stock-count-adjust-view')).toBeInTheDocument();
+    expect(mocks.plan).toHaveBeenCalledWith('s1');
+    expect(screen.queryByTestId('stock-count-mark-reviewed')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: /กลับไปผลการนับ/ }));
+    expect(await screen.findByText('Bacon')).toBeInTheDocument();
+    unmount();
+
+    mocks.role = 'warehouse_staff';
+    render(<MemoryRouter><StockCountReviewPage /></MemoryRouter>);
+    fireEvent.click(await screen.findByRole('button', { name: 'ดูผล' }));
+    await screen.findByText('Bacon');
+    expect(screen.queryByTestId('stock-count-open-adjust')).toBeNull();
+    mocks.role = 'warehouse_manager';
   });
 });
