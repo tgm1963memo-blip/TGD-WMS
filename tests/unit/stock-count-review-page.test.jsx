@@ -1,15 +1,19 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-const mocks = vi.hoisted(() => ({ sessions: vi.fn(), lines: vi.fn(), status: vi.fn(), photos: vi.fn(), download: vi.fn(), role: 'warehouse_manager' }));
+const mocks = vi.hoisted(() => ({ sessions: vi.fn(), lines: vi.fn(), status: vi.fn(), photos: vi.fn(), download: vi.fn(), search: vi.fn(), invites: vi.fn(), createInvite: vi.fn(), locations: vi.fn(), role: 'warehouse_manager' }));
 vi.mock('../../src/features/auth/UserRoleProvider.jsx', () => ({ useUserRole: () => ({ role: mocks.role }) }));
 vi.mock('../../src/services/locationCountService.js', async (importOriginal) => ({
   ...await importOriginal(),
   listLocationCountSessions: mocks.sessions,
   listLocationCountLines: mocks.lines,
   setLocationCountStatus: mocks.status,
+  searchLocationCountTracking: mocks.search,
+  listLocationCountInvites: mocks.invites,
+  createLocationCountInvite: mocks.createInvite,
 }));
+vi.mock('../../src/services/warehouseLayoutService.js', () => ({ getActiveLocations: mocks.locations }));
 vi.mock('../../src/services/customerProductCatalogService.js', () => ({ listCustomerProducts: vi.fn().mockResolvedValue({ data: [] }) }));
 vi.mock('../../src/services/customerDocumentAttachmentService.js', () => ({ resolveCountPhotoUrls: mocks.photos }));
 vi.mock('../../src/utils/excelFileUtils.js', () => ({ downloadExcelRows: mocks.download }));
@@ -28,6 +32,9 @@ beforeEach(() => {
   mocks.photos.mockResolvedValue({ data: {} });
   mocks.status.mockResolvedValue({ data: { ...session, status: 'REVIEWED' }, error: null });
   vi.spyOn(window, 'confirm').mockReturnValue(true);
+  mocks.locations.mockResolvedValue({ data: [{ id: 'loc1', code: '42-R-11' }, { id: 'loc2', code: '42-L-01' }] });
+  mocks.search.mockResolvedValue({ data: [], error: null });
+  mocks.invites.mockResolvedValue({ data: [], error: null });
 });
 
 describe('StockCountReviewPage', () => {
@@ -48,5 +55,59 @@ describe('StockCountReviewPage', () => {
 
     fireEvent.click(screen.getByTestId('stock-count-mark-reviewed'));
     await waitFor(() => expect(mocks.status).toHaveBeenCalledWith('s1', 'REVIEWED', { note: '' }));
+  });
+
+  it('searches every counted line by tracking code, even with variances-only on', async () => {
+    mocks.lines.mockResolvedValue({ data: lines.map((l, i) => ({ ...l, tracking_code: i ? 'FR261120011' : 'FR261111006' })), error: null });
+    render(<MemoryRouter><StockCountReviewPage /></MemoryRouter>);
+    fireEvent.click(await screen.findByRole('button', { name: 'ดูผล' }));
+    await screen.findByText('Bacon');
+
+    fireEvent.change(screen.getByTestId('stock-count-review-search'), { target: { value: '0011' } });
+    // Ham matched the count, so the variances-only filter would have hidden it.
+    expect(screen.getByText('Ham')).toBeInTheDocument();
+    expect(screen.queryByText('Bacon')).not.toBeInTheDocument();
+    expect(screen.getByTestId('stock-count-variance-only')).toBeDisabled();
+    // Only an open count looks up where stock sits now.
+    expect(screen.queryByTestId('stock-count-review-stock-hits')).toBeNull();
+
+    fireEvent.change(screen.getByTestId('stock-count-review-search'), { target: { value: 'zzz' } });
+    expect(screen.getByText('ไม่พบผลการนับที่ตรงกับคำค้น')).toBeInTheDocument();
+  });
+
+  it('shares a helper link and finds stock locations while the count is open', async () => {
+    const open = { ...session, status: 'OPEN' };
+    mocks.sessions.mockResolvedValue({ data: [open], error: null });
+    mocks.search.mockResolvedValue({ data: [{ allocation_id: 'a9', location_code: '42-R-14', pallet_no: 3, tracking_code: 'FR261015002', product_name: 'Smoked bacon', lot_no: '278', expected_boxes: 160, row_counted: false }], error: null });
+    mocks.createInvite.mockResolvedValue({ data: { id: 'i1' }, error: null });
+    render(<MemoryRouter><StockCountReviewPage /></MemoryRouter>);
+    fireEvent.click(await screen.findByRole('button', { name: 'ดูผล' }));
+    await screen.findByText('Bacon');
+
+    fireEvent.change(screen.getByTestId('stock-count-review-search'), { target: { value: '5002' } });
+    const hits = await screen.findByTestId('stock-count-review-stock-hits');
+    expect(await within(hits).findByText('42-R-14-03')).toBeInTheDocument();
+    expect(mocks.search).toHaveBeenCalledWith('s1', '5002');
+    expect(within(hits).getByText('แถวนี้ยังไม่นับ')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId('stock-count-review-invite'));
+    const dialog = await screen.findByRole('dialog', { name: 'ชวนคนช่วยนับ' });
+    await waitFor(() => expect(within(dialog).getByRole('option', { name: '42' })).toBeInTheDocument());
+    fireEvent.click(within(dialog).getByTestId('stock-count-invite-create'));
+    await waitFor(() => expect(mocks.createInvite).toHaveBeenCalledWith('s1', { room: '42', side: null, expiresHours: null }));
+  });
+
+  it('does not offer a helper link to roles that cannot count', async () => {
+    mocks.role = 'accounting';
+    mocks.sessions.mockResolvedValue({ data: [{ ...session, status: 'OPEN' }], error: null });
+    try {
+      render(<MemoryRouter><StockCountReviewPage /></MemoryRouter>);
+      fireEvent.click(await screen.findByRole('button', { name: 'ดูผล' }));
+      await screen.findByText('Bacon');
+      expect(screen.queryByTestId('stock-count-review-invite')).toBeNull();
+      expect(mocks.locations).not.toHaveBeenCalled();
+    } finally {
+      mocks.role = 'warehouse_manager';
+    }
   });
 });

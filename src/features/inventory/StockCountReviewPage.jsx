@@ -1,4 +1,4 @@
-import { ArrowLeft, Check, PartyPopper } from 'lucide-react';
+import { ArrowLeft, Check, PartyPopper, Search, UserPlus } from 'lucide-react';
 import { IconLabel } from '../../components/ui/IconLabel.jsx';
 import { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
@@ -15,11 +15,14 @@ import {
   isLocationCountVariance,
   listLocationCountLines,
   listLocationCountSessions,
+  searchLocationCountTracking,
   setLocationCountStatus,
 } from '../../services/locationCountService.js';
+import { getActiveLocations } from '../../services/warehouseLayoutService.js';
+import { StockCountInviteSheet } from '../handheld/StockCountInviteSheet.jsx';
 import { downloadExcelRows } from '../../utils/excelFileUtils.js';
 import { formatFixed2, round2 } from '../../utils/numberFormat.js';
-import { buildPalletCode } from '../../utils/locationCodeUtils.js';
+import { buildPalletCode, parseLocationCode, sortSides } from '../../utils/locationCodeUtils.js';
 import { useAllLocationGroups } from '../../components/location/ZonePicker.jsx';
 import { zoneNamesForLocationText } from '../../utils/locationGroupUtils.js';
 
@@ -63,6 +66,18 @@ export function countedByLabel(line) {
   return line?.counted_by_email ?? '';
 }
 
+// Roles that may count, and so share a helper link (tgd_location_count_assert_staff).
+const COUNT_STAFF_ROLES = ['admin', 'warehouse_admin', 'warehouse_manager', 'warehouse_staff'];
+const SEARCH_MIN_CHARS = 3;
+
+// Count lines whose tracking code, product, LOT or location contains the query.
+export function filterCountLines(lines, query) {
+  const q = String(query ?? '').trim().toUpperCase();
+  if (!q) return lines;
+  return lines.filter((l) => [l.tracking_code, l.product_name, l.customer_product_code, l.lot_no, l.location_code]
+    .some((v) => String(v ?? '').toUpperCase().includes(q)));
+}
+
 export function StockCountReviewPage() {
   const { role } = useUserRole();
   const canReview = canReviewLocationCount(role);
@@ -77,6 +92,36 @@ export function StockCountReviewPage() {
   const [photos, setPhotos] = useState({});
   const [reviewNote, setReviewNote] = useState('');
   const [busy, setBusy] = useState(false);
+  const [query, setQuery] = useState('');
+  const [stockHits, setStockHits] = useState({ query: '', hits: [], loading: false });
+  const [inviteOpen, setInviteOpen] = useState(false);
+  const [locations, setLocations] = useState([]);
+  const canInvite = COUNT_STAFF_ROLES.includes(role);
+
+  // Rooms/sides for the invite sheet.
+  useEffect(() => {
+    if (!canInvite) return;
+    getActiveLocations().then(({ data }) => setLocations(data ?? []));
+  }, [canInvite]);
+  const parsedLocations = useMemo(() => locations.map((l) => parseLocationCode(l.code)).filter(Boolean), [locations]);
+  const rooms = useMemo(() => [...new Set(parsedLocations.map((p) => p.room))].sort((a, b) => a.localeCompare(b, 'th', { numeric: true })), [parsedLocations]);
+  const sidesForRoom = (room) => sortSides(new Set(parsedLocations.filter((p) => p.room === room).map((p) => p.side)));
+
+  // While a count is open, also show where a pallet sits right now (counted or not).
+  useEffect(() => {
+    const q = query.trim();
+    if (!selected?.id || selected.status !== 'OPEN' || q.length < SEARCH_MIN_CHARS) {
+      setStockHits({ query: '', hits: [], loading: false });
+      return undefined;
+    }
+    let alive = true;
+    setStockHits((prev) => ({ ...prev, loading: true }));
+    const timer = setTimeout(async () => {
+      const { data } = await searchLocationCountTracking(selected.id, q);
+      if (alive) setStockHits({ query: q, hits: data ?? [], loading: false });
+    }, 350);
+    return () => { alive = false; clearTimeout(timer); };
+  }, [query, selected?.id, selected?.status]);
 
   async function loadSessions() {
     setLoading(true);
@@ -91,6 +136,7 @@ export function StockCountReviewPage() {
 
   async function openSession(session) {
     setSelected(session);
+    setQuery('');
     setLines([]); setPhotos({}); setReviewNote(session.review_note ?? ''); setError('');
     setLinesLoading(true);
     const result = await listLocationCountLines(session.id);
@@ -118,9 +164,10 @@ export function StockCountReviewPage() {
     setSelected(refreshed.find((s) => s.id === selected.id) ?? null);
   }
 
+  // A search looks through every line, not only the variances.
   const visibleLines = useMemo(
-    () => (varianceOnly ? lines.filter(isLocationCountVariance) : lines),
-    [lines, varianceOnly],
+    () => (query.trim() ? filterCountLines(lines, query) : varianceOnly ? lines.filter(isLocationCountVariance) : lines),
+    [lines, varianceOnly, query],
   );
   const summary = useMemo(() => {
     const byResult = {};
@@ -200,7 +247,16 @@ export function StockCountReviewPage() {
               เริ่ม {formatDateTime(selected.started_at)} · {selected.started_by_email ?? '-'}
               {selected.reviewed_at ? ` · ตรวจแล้ว ${formatDateTime(selected.reviewed_at)}` : ''}
             </span>
+            {canInvite && selected.status === 'OPEN' && (
+              <button type="button" className="btn btn-primary btn-sm" style={{ marginLeft: 'auto' }} onClick={() => setInviteOpen(true)} data-testid="stock-count-review-invite">
+                <IconLabel icon={UserPlus} size={14} gap={6}>ชวนคนช่วยนับ (ส่งลิงก์)</IconLabel>
+              </button>
+            )}
           </div>
+          {inviteOpen && (
+            <StockCountInviteSheet session={selected} zones={rooms} defaultRoom={rooms[0] ?? ''} defaultSide=""
+              sidesForRoom={sidesForRoom} onClose={() => setInviteOpen(false)} />
+          )}
 
           <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', marginBottom: 16 }}>
             {[
@@ -217,13 +273,39 @@ export function StockCountReviewPage() {
           </div>
 
           <div style={{ display: 'flex', gap: 12, alignItems: 'center', flexWrap: 'wrap', marginBottom: 12 }}>
-            <label style={{ display: 'flex', gap: 6, alignItems: 'center', fontSize: 14 }}>
-              <input type="checkbox" checked={varianceOnly} onChange={(e) => setVarianceOnly(e.target.checked)} data-testid="stock-count-variance-only" />
+            <label style={{ display: 'flex', gap: 6, alignItems: 'center', flex: '1 1 280px', maxWidth: 420, border: '1px solid var(--tgd-border)', borderRadius: 8, padding: '0 10px', background: 'var(--tgd-surface)' }}>
+              <Search size={16} aria-hidden="true" style={{ flexShrink: 0, color: 'var(--tgd-muted-text)' }} />
+              <input type="search" value={query} onChange={(e) => setQuery(e.target.value)} data-testid="stock-count-review-search"
+                aria-label="ค้นหารหัสติดตาม" placeholder="ค้นหารหัสติดตาม / เลขท้าย / สินค้า / LOT / Location"
+                style={{ flex: 1, minWidth: 0, border: 'none', outline: 'none', background: 'transparent', padding: '8px 0', fontSize: 14 }} />
+            </label>
+            <label style={{ display: 'flex', gap: 6, alignItems: 'center', fontSize: 14, opacity: query.trim() ? 0.5 : 1 }} title={query.trim() ? 'ขณะค้นหา แสดงทุกผลที่ตรงกับคำค้น' : undefined}>
+              <input type="checkbox" checked={varianceOnly} disabled={Boolean(query.trim())} onChange={(e) => setVarianceOnly(e.target.checked)} data-testid="stock-count-variance-only" />
               เฉพาะที่ไม่ตรง
             </label>
             <button type="button" className="btn btn-secondary btn-sm" onClick={handleExport} disabled={!lines.length}>Export Excel</button>
             <Link to="/inventory" className="btn btn-secondary btn-sm">ไปหน้ายอดคงเหลือ (แก้ Location/พาเลท)</Link>
           </div>
+
+          {selected.status === 'OPEN' && query.trim().length >= SEARCH_MIN_CHARS && (
+            <div data-testid="stock-count-review-stock-hits" style={{ marginBottom: 16, border: '1px solid var(--tgd-border)', borderRadius: 10, padding: '10px 14px', background: 'var(--tgd-surface)' }}>
+              <div style={{ fontSize: 13, fontWeight: 700, marginBottom: 6 }}>ตำแหน่งในระบบตอนนี้</div>
+              {stockHits.loading ? <div style={{ fontSize: 13, color: 'var(--tgd-muted-text)' }}>กำลังค้นหา...</div>
+                : stockHits.hits.length ? (
+                  <div style={{ display: 'grid', gap: 4 }}>
+                    {stockHits.hits.map((h) => (
+                      <div key={h.allocation_id} style={{ fontSize: 13, display: 'flex', gap: 10, flexWrap: 'wrap' }}>
+                        <span style={{ fontFamily: 'monospace', fontWeight: 700 }}>{h.pallet_no != null ? buildPalletCode(h.location_code, h.pallet_no) : h.location_code}</span>
+                        <span style={{ fontFamily: 'monospace' }}>{h.tracking_code}</span>
+                        <span>{h.product_name ?? '-'}</span>
+                        <span style={{ color: 'var(--tgd-muted-text)' }}>LOT {h.lot_no ?? '-'} · {Number(h.expected_boxes ?? 0).toLocaleString()} กล่อง</span>
+                        <span style={{ color: h.row_counted ? '#059669' : 'var(--tgd-muted-text)', fontWeight: 700 }}>{h.row_counted ? 'แถวนี้นับแล้ว' : 'แถวนี้ยังไม่นับ'}</span>
+                      </div>
+                    ))}
+                  </div>
+                ) : <div style={{ fontSize: 13, color: 'var(--tgd-muted-text)' }}>ไม่พบในพาเลทที่มีสต็อก</div>}
+            </div>
+          )}
 
           {linesLoading ? <LoadingState /> : (
             <div className="table-wrapper">
@@ -271,7 +353,7 @@ export function StockCountReviewPage() {
                       </tr>
                     );
                   }) : (
-                    <tr><td colSpan={10}>{varianceOnly ? <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>ไม่มีรายการที่ไม่ตรง<PartyPopper size={16} aria-hidden="true" /></span> : 'ยังไม่มีผลการนับ'}</td></tr>
+                    <tr><td colSpan={10}>{query.trim() ? 'ไม่พบผลการนับที่ตรงกับคำค้น' : varianceOnly ? <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>ไม่มีรายการที่ไม่ตรง<PartyPopper size={16} aria-hidden="true" /></span> : 'ยังไม่มีผลการนับ'}</td></tr>
                   )}
                 </tbody>
               </table>
