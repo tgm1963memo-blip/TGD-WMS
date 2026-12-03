@@ -77,7 +77,7 @@ export async function listLocationCountSessions({ limit = 100 } = {}) {
   if (error) return { data: [], error };
   const sessions = (data ?? []).map(({ tgd_location_count_lines: lines = [], ...session }) => ({
     ...session,
-    locationCount: new Set(lines.map((l) => l.location_id)).size,
+    locationCount: new Set(lines.filter((l) => l.location_id).map((l) => l.location_id)).size,
     lineCount: lines.length,
     varianceCount: lines.filter(isLocationCountVariance).length,
   }));
@@ -179,4 +179,37 @@ export function parseRowSaveConflict(error) {
     const detail = typeof error.details === 'string' ? JSON.parse(error.details) : error.details;
     return detail && Number.isInteger(detail.version) ? detail : null;
   } catch { return null; }
+}
+
+// ── Stock with no location yet (counted per lot) ─────────────────────
+
+// Lots with stock not on any pallet, plus what this session recorded for
+// them (counted, result, version for the save lock).
+export async function listUnlocatedForCount(sessionId) {
+  if (!supabase) return missingSupabaseClientResult();
+  const { data, error } = await supabase.rpc('tgd_location_count_unlocated', { p_session_id: sessionId });
+  return { data: Array.isArray(data) ? data : [], error };
+}
+
+export async function recordUnlocatedCount(sessionId, depositLineId, { boxes = 0, weight = 0, note = null, foundLocationId = null } = {}, actorProfileId = null, expectedVersion = null) {
+  if (!supabase) return missingSupabaseClientResult();
+  const { data, error } = await supabase.rpc('tgd_record_location_count_unlocated', {
+    p_session_id: sessionId,
+    p_deposit_line_id: depositLineId,
+    p_counted_boxes: Number(boxes) || 0,
+    p_counted_weight: Number(weight) || 0,
+    p_note: note || null,
+    p_found_location_id: foundLocationId || null,
+    p_actor_profile_id: actorProfileId,
+    p_expected_version: expectedVersion,
+  });
+  return { data: data ?? null, error };
+}
+
+// Every counted line, every pallet not counted yet and every unlocated lot
+// not counted yet for a session ({ kind, status, ... } per row).
+export async function getLocationCountFullReport(sessionId) {
+  if (!supabase) return missingSupabaseClientResult();
+  const { data, error } = await supabase.rpc('tgd_location_count_full_report', { p_session_id: sessionId });
+  return { data: Array.isArray(data) ? data : [], error };
 }
