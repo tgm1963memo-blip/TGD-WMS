@@ -13,6 +13,8 @@ import {
   getOpenLocationCountSession,
   isLocationCountVariance,
   listLocationCountLines,
+  listLocationCountRowSaves,
+  parseRowSaveConflict,
   recordLocationCountRow,
   searchLocationCountTracking,
   setLocationCountStatus,
@@ -39,6 +41,19 @@ export function latestOtherCount(lines, locationId, isMine) {
   return (lines ?? [])
     .filter((l) => l.location_id === locationId && !isMine(l))
     .sort((a, b) => String(b.counted_at ?? '').localeCompare(String(a.counted_at ?? '')))[0] ?? null;
+}
+
+// A row's save record shaped like a count line, so the same helpers work
+// for rows saved as empty (which leave no lines).
+export function rowSaveAsLine(save) {
+  return {
+    location_id: save.location_id,
+    counted_at: save.saved_at,
+    counted_by_profile_id: save.saved_by_profile_id ?? null,
+    counted_by_email: save.saved_by_email ?? null,
+    counted_by_guest_id: save.saved_by_guest_id ?? null,
+    counted_by_name: save.saved_by_name ?? null,
+  };
 }
 
 function formatClock(value) {
@@ -322,9 +337,12 @@ export function StockCountWorkflow({ onBack }) {
     },
     start: () => startLocationCount(actorId),
     submit: (sessionId) => setLocationCountStatus(sessionId, 'SUBMITTED', { actorProfileId: actorId }),
-    lines: (sessionId) => listLocationCountLines(sessionId),
+    async lines(sessionId) {
+      const [lines, saves] = await Promise.all([listLocationCountLines(sessionId), listLocationCountRowSaves(sessionId)]);
+      return { data: lines.data ?? [], saves: saves.error ? null : (saves.data ?? []), error: lines.error };
+    },
     expected: (locationId) => getLocationCountExpected(locationId),
-    record: (sessionId, locationId, results) => recordLocationCountRow(sessionId, locationId, results, actorId),
+    record: (sessionId, locationId, results, expectedVersion) => recordLocationCountRow(sessionId, locationId, results, actorId, expectedVersion),
     search: (sessionId, query, { room = null, side = null } = {}) => searchLocationCountTracking(sessionId, query, { room, side }),
   }), [actorId, actorEmail]);
   return <StockCountScreen api={api} onBack={onBack} />;
@@ -340,6 +358,9 @@ export function StockCountScreen({ api, onBack }) {
   const [scope, setScope] = useState(null);
   const [locations, setLocations] = useState([]);
   const [countedLines, setCountedLines] = useState([]);
+  const [rowSaves, setRowSaves] = useState([]);
+  // Save version of the open row when it was opened (0 = nobody had saved it).
+  const baseVersionRef = useRef(0);
   const [products, setProducts] = useState(null);
   const [zone, setZone] = useState('');
   const [side, setSide] = useState('');
@@ -385,7 +406,13 @@ export function StockCountScreen({ api, onBack }) {
     });
     return map;
   }, [countedLines]);
-  const countedLocationIds = useMemo(() => new Set(countedLines.map((l) => l.location_id)), [countedLines]);
+  const saveByLocation = useMemo(() => new Map(rowSaves.map((r) => [r.location_id, r])), [rowSaves]);
+  const countedLocationIds = useMemo(() => new Set([
+    ...countedLines.map((l) => l.location_id),
+    ...rowSaves.filter((r) => r.version > 0).map((r) => r.location_id),
+  ]), [countedLines, rowSaves]);
+  // Latest save of a row by someone other than this counter (lines + empty-row saves).
+  const otherSaveOn = (locationId) => latestOtherCount([...countedLines, ...rowSaves.map(rowSaveAsLine)], locationId, api.isMine);
   // Rows saved this visit -- covers a row saved with nothing on it, which
   // leaves no count lines behind.
   const [savedLocationIds, setSavedLocationIds] = useState(new Set());
@@ -394,12 +421,14 @@ export function StockCountScreen({ api, onBack }) {
 
   async function refreshCountedLines(sessionId) {
     const result = await api.lines(sessionId);
-    if (!result.error) setCountedLines(result.data ?? []);
+    if (result.error) return;
+    setCountedLines(result.data ?? []);
+    if (result.saves) setRowSaves(result.saves);
   }
 
   useEffect(() => {
     let alive = true;
-    api.load().then(({ locations: locs, session: s, lines, scope: sc, error: e }) => {
+    api.load().then(({ locations: locs, session: s, lines, saves, scope: sc, error: e }) => {
       if (!alive) return;
       setLocations(locs ?? []);
       setSession(s ?? null);
@@ -408,6 +437,7 @@ export function StockCountScreen({ api, onBack }) {
       if (e) setError(e.message ?? 'โหลดรอบนับไม่สำเร็จ');
       if (sc?.room) setZone(sc.room);
       if (sc?.side) setSide(sc.side);
+      if (saves) setRowSaves(saves);
       if (lines) setCountedLines(lines);
       else if (s?.id) refreshCountedLines(s.id);
     });
@@ -425,7 +455,7 @@ export function StockCountScreen({ api, onBack }) {
   // Persist the in-progress row so a dropped signal / closed tab doesn't lose it.
   useEffect(() => {
     if (!session?.id || !currentLocation?.id) return;
-    writeDraft(session.id, currentLocation.id, { entries, extras });
+    writeDraft(session.id, currentLocation.id, { entries, extras, baseVersion: baseVersionRef.current });
   }, [entries, extras, session?.id, currentLocation?.id]);
 
   const hasExtraForm = Boolean(extraForm);
@@ -489,6 +519,8 @@ export function StockCountScreen({ api, onBack }) {
     setPallets([]); setPhotos({}); setError(''); setMessage(''); setHighlightId(null); setExtraForm(null);
     setRowQuery(query);
     const draft = session?.id ? readDraft(session.id, location.id) : null;
+    // A draft keeps the version it started from, so saves made meanwhile are caught.
+    baseVersionRef.current = Number.isInteger(draft?.baseVersion) ? draft.baseVersion : (saveByLocation.get(location.id)?.version ?? 0);
     const saved = linesByLocation.get(location.id) ?? [];
     // Re-opening a saved row shows what was recorded, unless a newer draft exists.
     const savedEntries = {};
@@ -590,18 +622,28 @@ export function StockCountScreen({ api, onBack }) {
     }
     if (!isOnline) { setError('ออฟไลน์อยู่ — ข้อมูลที่กรอกถูกเก็บไว้ในเครื่องแล้ว กรุณาบันทึกอีกครั้งเมื่อมีสัญญาณ'); return; }
     setBusy(true); setError('');
-    // Someone else may have saved this row since it was opened: re-read and ask.
-    const fresh = await api.lines(session.id);
-    if (!fresh.error) {
-      setCountedLines(fresh.data ?? []);
-      const other = latestOtherCount(fresh.data, currentLocation.id, api.isMine);
-      if (other && !window.confirm(`แถวนี้ ${countedByName(other)} นับไปแล้วเมื่อ ${formatClock(other.counted_at)} — บันทึกทับไหม?`)) {
+    const results = buildCountResults(pallets, entries, extras);
+    const overwriteQuestion = (who) => `แถวนี้ ${countedByName(who)} นับไปแล้วเมื่อ ${formatClock(who.counted_at)} — บันทึกทับไหม?`;
+    let expectedVersion = baseVersionRef.current;
+    // Already known that someone else saved this row: ask first.
+    const known = otherSaveOn(currentLocation.id);
+    if (known) {
+      if (!window.confirm(overwriteQuestion(known))) { setBusy(false); return; }
+      expectedVersion = Math.max(expectedVersion, saveByLocation.get(currentLocation.id)?.version ?? 0);
+    }
+    let { data: saved, error: e } = await api.record(session.id, currentLocation.id, results, expectedVersion);
+    // The database refused: someone saved it after we last looked.
+    const conflict = parseRowSaveConflict(e);
+    if (conflict) {
+      const who = rowSaveAsLine({ ...conflict, location_id: currentLocation.id });
+      if (!window.confirm(overwriteQuestion(who))) {
         setBusy(false);
+        await refreshCountedLines(session.id);
         return;
       }
+      ({ data: saved, error: e } = await api.record(session.id, currentLocation.id, results, conflict.version));
     }
-    const results = buildCountResults(pallets, entries, extras);
-    const { error: e } = await api.record(session.id, currentLocation.id, results);
+    if (!e && Number.isInteger(saved?.version)) baseVersionRef.current = saved.version;
     setBusy(false);
     if (e) { setError(e.message ?? 'บันทึกไม่สำเร็จ'); return; }
     triggerSuccessFeedback();
@@ -663,7 +705,7 @@ export function StockCountScreen({ api, onBack }) {
   // ── Row screen ──────────────────────────────────────────────
   if (currentLocation) {
     const notInRow = Boolean(rowQueryTrim) && !palletsLoading && visiblePallets.length === 0;
-    const otherOnRow = latestOtherCount(countedLines, currentLocation.id, api.isMine);
+    const otherOnRow = otherSaveOn(currentLocation.id);
     return page(
       <>
         <TopBar title={`นับ ${currentLocation.code}`} subtitle={`${session?.count_no ?? ''} · นับแล้ว ${doneCount}/${pallets.length} พาเลท`} onBack={closeLocation} />

@@ -41,19 +41,17 @@ export function buildGuestCountApi(token, guestKey, onInvalid) {
         session: data.session,
         locations: (data.locations ?? []).map((l) => ({ id: l.id, code: l.code, displayName: l.display_name ?? null })),
         lines: data.lines ?? [],
+        saves: data.row_saves ?? [],
         scope: { room: data.room, side: data.side, guestName: [data.guest?.display_name, data.guest?.team].filter(Boolean).join(' · ') },
         error: null,
       };
     },
     async lines() {
       const { data, error } = await getGuestCountContext(token, guestKey);
-      return { data: data?.lines ?? [], error };
+      return { data: data?.lines ?? [], saves: data?.row_saves ?? [], error };
     },
     expected: (locationId) => getGuestCountExpected(token, guestKey, locationId),
-    async record(_sessionId, locationId, results) {
-      const result = await recordGuestCountRow(token, guestKey, locationId, results);
-      return result;
-    },
+    record: (_sessionId, locationId, results, expectedVersion) => recordGuestCountRow(token, guestKey, locationId, results, expectedVersion),
     search: (_sessionId, query) => searchGuestCountTracking(token, guestKey, query),
     start: async () => ({ data: null, error: new Error('ไม่มีสิทธิ์เริ่มรอบนับ') }),
     submit: async () => ({ data: null, error: new Error('ไม่มีสิทธิ์ส่งผลการนับ') }),

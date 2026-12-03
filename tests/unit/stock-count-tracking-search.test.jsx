@@ -2,7 +2,7 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
-  open: vi.fn(), start: vi.fn(), lines: vi.fn(), expected: vi.fn(), record: vi.fn(), status: vi.fn(), search: vi.fn(),
+  open: vi.fn(), start: vi.fn(), lines: vi.fn(), saves: vi.fn(), expected: vi.fn(), record: vi.fn(), status: vi.fn(), search: vi.fn(),
   listInvites: vi.fn(), createInvite: vi.fn(), revokeInvite: vi.fn(),
   photos: vi.fn(), products: vi.fn(), locations: vi.fn(),
 }));
@@ -12,6 +12,7 @@ vi.mock('../../src/services/locationCountService.js', async (importOriginal) => 
   getOpenLocationCountSession: mocks.open,
   startLocationCount: mocks.start,
   listLocationCountLines: mocks.lines,
+  listLocationCountRowSaves: mocks.saves,
   getLocationCountExpected: mocks.expected,
   recordLocationCountRow: mocks.record,
   setLocationCountStatus: mocks.status,
@@ -36,6 +37,7 @@ beforeEach(() => {
   mocks.locations.mockResolvedValue({ data: [{ id: 'loc1', code: '31-L-12' }, { id: 'loc2', code: '31-L-14' }] });
   mocks.open.mockResolvedValue({ data: { id: 's1', count_no: 'CNT-20261203-0002', status: 'OPEN' }, error: null });
   mocks.lines.mockResolvedValue({ data: [], error: null });
+  mocks.saves.mockResolvedValue({ data: [], error: null });
   mocks.expected.mockResolvedValue({ data: pallets, error: null });
   mocks.record.mockResolvedValue({ data: { lines: 2 }, error: null });
   mocks.products.mockResolvedValue({ data: [] });
@@ -160,30 +162,54 @@ describe('StockCountWorkflow with several counters', () => {
     screen.getAllByTestId('stock-count-pallet-card').forEach((card) => fireEvent.click(within(card).getByRole('button', { name: 'ตรง' })));
   }
 
-  it('asks before overwriting a row someone else saved meanwhile', async () => {
+  it('asks when the database refuses a save because someone saved the row meanwhile', async () => {
     const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
     render(<StockCountWorkflow onBack={() => {}} />);
     await countBothPallets();
 
-    mocks.lines.mockResolvedValue({ data: [otherLine], error: null });
+    const conflict = { code: 'TG409', message: 'มีคนบันทึกแถวนี้ไปแล้ว', details: JSON.stringify({ version: 1, saved_at: '2026-12-03T03:42:00Z', saved_by_name: 'somchai', saved_by_guest_id: null }) };
+    mocks.record.mockResolvedValueOnce({ data: null, error: conflict });
     fireEvent.click(screen.getByTestId('stock-count-save-row'));
     await waitFor(() => expect(confirm).toHaveBeenCalledWith(expect.stringMatching(/^แถวนี้ somchai นับไปแล้วเมื่อ .+ — บันทึกทับไหม\?$/)));
-    expect(mocks.record).not.toHaveBeenCalled();
-    expect(await screen.findByTestId('stock-count-row-counted-by-other')).toHaveTextContent('somchai');
+    // Saved expecting nobody had saved it; declining leaves the other save alone.
+    expect(mocks.record).toHaveBeenCalledTimes(1);
+    expect(mocks.record.mock.calls[0][4]).toBe(0);
+    expect(screen.queryByText('บันทึก 31-L-12 แล้ว')).toBeNull();
 
     confirm.mockReturnValue(true);
+    mocks.record.mockResolvedValueOnce({ data: null, error: conflict });
     fireEvent.click(screen.getByTestId('stock-count-save-row'));
-    await waitFor(() => expect(mocks.record).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(mocks.record).toHaveBeenCalledTimes(3));
+    // The retry carries the version the database reported.
+    expect(mocks.record.mock.calls[2][4]).toBe(1);
+    expect(await screen.findByText('บันทึก 31-L-12 แล้ว')).toBeInTheDocument();
     confirm.mockRestore();
   });
 
-  it('does not ask when the earlier save was this counter\'s own', async () => {
-    const confirm = vi.spyOn(window, 'confirm');
+  it('warns about a row someone saved as empty and saves against that version', async () => {
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
+    mocks.saves.mockResolvedValue({ data: [{ location_id: 'loc1', version: 2, saved_at: '2026-12-03T03:42:00Z', saved_by_profile_id: 'p2', saved_by_email: 'somchai@x', saved_by_name: 'somchai' }], error: null });
     render(<StockCountWorkflow onBack={() => {}} />);
     await countBothPallets();
-    mocks.lines.mockResolvedValue({ data: [{ ...otherLine, counted_by_profile_id: 'p1', counted_by_email: 'staff@x' }], error: null });
+    expect(screen.getByTestId('stock-count-row-counted-by-other')).toHaveTextContent('แถวนี้ somchai บันทึกไว้แล้วเมื่อ');
+
     fireEvent.click(screen.getByTestId('stock-count-save-row'));
     await waitFor(() => expect(mocks.record).toHaveBeenCalledTimes(1));
+    expect(confirm).toHaveBeenCalledTimes(1);
+    expect(mocks.record.mock.calls[0][4]).toBe(2);
+    confirm.mockRestore();
+  });
+
+  it("does not ask when the earlier save was this counter's own", async () => {
+    const confirm = vi.spyOn(window, 'confirm');
+    mocks.lines.mockResolvedValue({ data: [{ ...otherLine, counted_by_profile_id: 'p1', counted_by_email: 'staff@x' }], error: null });
+    mocks.saves.mockResolvedValue({ data: [{ location_id: 'loc1', version: 3, saved_at: '2026-12-03T03:42:00Z', saved_by_profile_id: 'p1', saved_by_email: 'staff@x' }], error: null });
+    render(<StockCountWorkflow onBack={() => {}} />);
+    await countBothPallets();
+    expect(screen.queryByTestId('stock-count-row-counted-by-other')).toBeNull();
+    fireEvent.click(screen.getByTestId('stock-count-save-row'));
+    await waitFor(() => expect(mocks.record).toHaveBeenCalledTimes(1));
+    expect(mocks.record.mock.calls[0][4]).toBe(3);
     expect(confirm).not.toHaveBeenCalled();
     confirm.mockRestore();
   });

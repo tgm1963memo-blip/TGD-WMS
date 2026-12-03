@@ -2,7 +2,7 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
-  open: vi.fn(), start: vi.fn(), lines: vi.fn(), expected: vi.fn(), record: vi.fn(), status: vi.fn(),
+  open: vi.fn(), start: vi.fn(), lines: vi.fn(), saves: vi.fn(), expected: vi.fn(), record: vi.fn(), status: vi.fn(),
   photos: vi.fn(), products: vi.fn(), locations: vi.fn(),
 }));
 vi.mock('../../src/features/handheld/HandheldContext.jsx', () => ({ useHandheldAuth: () => ({ activeProfile: { id: 'p1', email: 'staff@x' } }) }));
@@ -11,6 +11,7 @@ vi.mock('../../src/services/locationCountService.js', async (importOriginal) => 
   getOpenLocationCountSession: mocks.open,
   startLocationCount: mocks.start,
   listLocationCountLines: mocks.lines,
+  listLocationCountRowSaves: mocks.saves,
   getLocationCountExpected: mocks.expected,
   recordLocationCountRow: mocks.record,
   setLocationCountStatus: mocks.status,
@@ -31,6 +32,7 @@ beforeEach(() => {
   mocks.locations.mockResolvedValue({ data: [{ id: 'loc1', code: '42-R-01' }, { id: 'loc2', code: '42-R-02' }] });
   mocks.open.mockResolvedValue({ data: { id: 's1', count_no: 'CNT-20261007-0001', status: 'OPEN' }, error: null });
   mocks.lines.mockResolvedValue({ data: [], error: null });
+  mocks.saves.mockResolvedValue({ data: [], error: null });
   mocks.expected.mockResolvedValue({ data: pallets, error: null });
   mocks.record.mockResolvedValue({ data: { lines: 2 }, error: null });
   mocks.products.mockResolvedValue({ data: [] });
@@ -80,7 +82,7 @@ describe('StockCountWorkflow', () => {
     await waitFor(() => expect(mocks.record).toHaveBeenCalledWith('s1', 'loc1', [
       { allocation_id: 'a1', counted_boxes: 10, counted_weight: 50, note: null },
       { allocation_id: 'a2', counted_boxes: 3, counted_weight: 15, note: null },
-    ], 'p1'));
+    ], 'p1', 0));
     expect(await screen.findByText('บันทึก 42-R-01 แล้ว')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /นับแถวถัดไป → 42-R-02/ })).toBeInTheDocument();
   });

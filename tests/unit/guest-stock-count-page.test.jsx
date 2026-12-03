@@ -73,7 +73,7 @@ describe('GuestStockCountPage', () => {
     fireEvent.click(screen.getByTestId('stock-count-save-row'));
     await waitFor(() => expect(mocks.record).toHaveBeenCalledWith('tok1', 'key1', 'loc1', [
       { allocation_id: 'a1', counted_boxes: 10, counted_weight: 50, note: null },
-    ]));
+    ], 0));
   });
 
   it('goes straight to counting when this device already joined', async () => {

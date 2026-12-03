@@ -49,10 +49,11 @@ export async function getGuestCountExpected(token, guestKey, locationId) {
   return { data: Array.isArray(data) ? data : [], error };
 }
 
-export async function recordGuestCountRow(token, guestKey, locationId, results) {
+export async function recordGuestCountRow(token, guestKey, locationId, results, expectedVersion = null) {
   if (!supabase) return missingSupabaseClientResult();
   const { data, error } = await supabase.rpc('tgd_guest_count_record_row', {
     p_token: token, p_guest_key: guestKey, p_location_id: locationId, p_results: results ?? [],
+    p_expected_version: expectedVersion,
   });
   return { data: data ?? null, error };
 }
