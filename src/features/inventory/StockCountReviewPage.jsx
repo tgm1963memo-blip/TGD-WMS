@@ -20,6 +20,7 @@ import {
 } from '../../services/locationCountService.js';
 import { getActiveLocations } from '../../services/warehouseLayoutService.js';
 import { StockCountInviteSheet } from '../handheld/StockCountInviteSheet.jsx';
+import { StockCountFullReport } from './StockCountFullReport.jsx';
 import { downloadExcelRows } from '../../utils/excelFileUtils.js';
 import { formatFixed2, round2 } from '../../utils/numberFormat.js';
 import { buildPalletCode, parseLocationCode, sortSides } from '../../utils/locationCodeUtils.js';
@@ -34,7 +35,7 @@ const STATUS_COLORS = { OPEN: '#2563eb', SUBMITTED: '#d97706', REVIEWED: '#05966
 const EXPORT_HEADERS = [
   'Location', 'พาเลท', 'Zone', 'รหัสสินค้า', 'ชื่อสินค้า', 'LOT', 'รหัสติดตาม',
   'ในระบบ (กล่อง)', 'นับได้ (กล่อง)', 'ต่าง (กล่อง)', 'ในระบบ (กก.)', 'นับได้ (กก.)', 'ต่าง (กก.)',
-  'ผล', 'หมายเหตุ', 'ผู้นับ', 'เวลานับ',
+  'ผล', 'หมายเหตุ', 'พบที่', 'ผู้นับ', 'เวลานับ',
 ];
 
 function Badge({ label, color }) {
@@ -53,6 +54,7 @@ function formatDateTime(iso) {
 }
 
 function palletLabel(line) {
+  if (!line.location_id && !line.location_code) return 'ยังไม่ระบุ Location';
   return line.pallet_no != null && line.location_code ? buildPalletCode(line.location_code, line.pallet_no) : (line.location_code ?? '-');
 }
 
@@ -95,6 +97,8 @@ export function StockCountReviewPage() {
   const [query, setQuery] = useState('');
   const [stockHits, setStockHits] = useState({ query: '', hits: [], loading: false });
   const [inviteOpen, setInviteOpen] = useState(false);
+  // 'lines' = what was counted; 'full' = whole warehouse incl. not counted / no location.
+  const [view, setView] = useState('lines');
   const [locations, setLocations] = useState([]);
   const canInvite = COUNT_STAFF_ROLES.includes(role);
 
@@ -137,6 +141,7 @@ export function StockCountReviewPage() {
   async function openSession(session) {
     setSelected(session);
     setQuery('');
+    setView('lines');
     setLines([]); setPhotos({}); setReviewNote(session.review_note ?? ''); setError('');
     setLinesLoading(true);
     const result = await listLocationCountLines(session.id);
@@ -173,7 +178,8 @@ export function StockCountReviewPage() {
     const byResult = {};
     lines.forEach((l) => { byResult[l.result] = (byResult[l.result] ?? 0) + 1; });
     return {
-      locations: new Set(lines.map((l) => l.location_id)).size,
+      locations: new Set(lines.filter((l) => l.location_id).map((l) => l.location_id)).size,
+      unlocatedLots: lines.filter((l) => !l.location_id).length,
       byResult,
       boxDiff: round2(lines.reduce((s, l) => s + diff(l.counted_boxes, l.expected_boxes), 0)),
       weightDiff: round2(lines.reduce((s, l) => s + diff(l.counted_weight, l.expected_weight), 0)),
@@ -182,7 +188,7 @@ export function StockCountReviewPage() {
 
   function handleExport() {
     const rows = lines.map((l) => ({
-      'Location': l.location_code ?? '-',
+      'Location': l.location_code ?? (l.location_id ? '-' : 'ยังไม่ระบุ Location'),
       'พาเลท': l.pallet_no != null ? palletLabel(l) : '',
       'Zone': zoneNamesForLocationText(zoneGroups, l.location_code) || '-',
       'รหัสสินค้า': l.customer_product_code ?? '-',
@@ -197,6 +203,7 @@ export function StockCountReviewPage() {
       'ต่าง (กก.)': diff(l.counted_weight, l.expected_weight),
       'ผล': LOCATION_COUNT_RESULT_LABELS[l.result] ?? l.result,
       'หมายเหตุ': l.note ?? '',
+      'พบที่': l.found_location_code ?? '',
       'ผู้นับ': countedByLabel(l),
       'เวลานับ': formatDateTime(l.counted_at),
     }));
@@ -258,9 +265,30 @@ export function StockCountReviewPage() {
               sidesForRoom={sidesForRoom} onClose={() => setInviteOpen(false)} />
           )}
 
+          <div role="tablist" aria-label="มุมมอง" style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginBottom: 16 }}>
+            <button type="button" role="tab" aria-selected={view === 'lines'} className={`btn btn-sm ${view === 'lines' ? 'btn-primary' : 'btn-secondary'}`}
+              onClick={() => setView('lines')} data-testid="stock-count-view-lines">ผลการนับ</button>
+            <button type="button" role="tab" aria-selected={view === 'full'} className={`btn btn-sm ${view === 'full' ? 'btn-primary' : 'btn-secondary'}`}
+              onClick={() => setView('full')} data-testid="stock-count-view-full">รายงานครบทุกรายการ (รวมที่ยังไม่นับ / ยังไม่ระบุ Location)</button>
+          </div>
+
+          {view === 'full' && (
+            <div style={{ marginBottom: 12 }}>
+              <label style={{ display: 'flex', gap: 6, alignItems: 'center', maxWidth: 420, border: '1px solid var(--tgd-border)', borderRadius: 8, padding: '0 10px', background: 'var(--tgd-surface)', marginBottom: 12 }}>
+                <Search size={16} aria-hidden="true" style={{ flexShrink: 0, color: 'var(--tgd-muted-text)' }} />
+                <input type="search" value={query} onChange={(e) => setQuery(e.target.value)} data-testid="stock-count-full-search"
+                  aria-label="ค้นหาในรายงาน" placeholder="ค้นหารหัสติดตาม / สินค้า / LOT / Location / ลูกค้า"
+                  style={{ flex: 1, minWidth: 0, border: 'none', outline: 'none', background: 'transparent', padding: '8px 0', fontSize: 14 }} />
+              </label>
+              <StockCountFullReport session={selected} query={query} zoneGroups={zoneGroups} />
+            </div>
+          )}
+
+          {view === 'lines' && (<>
           <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', marginBottom: 16 }}>
             {[
               ['Location ที่นับ', summary.locations],
+              ['lot ไม่ระบุ Location ที่นับ', summary.unlocatedLots],
               ...Object.keys(LOCATION_COUNT_RESULT_LABELS).map((k) => [LOCATION_COUNT_RESULT_LABELS[k], summary.byResult[k] ?? 0, RESULT_COLORS[k]]),
               ['ต่างรวม (กล่อง)', summary.boxDiff.toLocaleString()],
               ['ต่างรวม (กก.)', formatFixed2(summary.weightDiff)],
@@ -348,6 +376,7 @@ export function StockCountReviewPage() {
                         <td><Badge label={LOCATION_COUNT_RESULT_LABELS[l.result] ?? l.result} color={RESULT_COLORS[l.result] ?? '#64748b'} /></td>
                         <td>
                           <div>{l.note ?? ''}</div>
+                          {l.found_location_code && <div style={{ fontSize: 12 }}>พบที่ {l.found_location_code}</div>}
                           <div style={{ fontSize: 11, color: 'var(--tgd-muted-text)' }}>{countedByLabel(l)} · {formatDateTime(l.counted_at)}</div>
                         </td>
                       </tr>
@@ -359,6 +388,8 @@ export function StockCountReviewPage() {
               </table>
             </div>
           )}
+
+          </>)}
 
           {canReview && (selected.status === 'SUBMITTED' || selected.status === 'OPEN') && (
             <div style={{ marginTop: 20, display: 'flex', gap: 10, alignItems: 'flex-end', flexWrap: 'wrap' }}>

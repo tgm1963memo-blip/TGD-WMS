@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { C, TopBar, triggerSuccessFeedback, useCameraScanner } from './handheldUi.jsx';
 import { useHandheldAuth } from './HandheldContext.jsx';
 import { InviteButton, StockCountInviteSheet, scopeLabel } from './StockCountInviteSheet.jsx';
+import { StockCountUnlocatedScreen } from './StockCountUnlocatedScreen.jsx';
 import { getActiveLocations } from '../../services/warehouseLayoutService.js';
 import { useZonePicker, narrowSides, narrowRows, ZoneChips } from '../../components/location/ZonePicker.jsx';
 import { listCustomerProducts } from '../../services/customerProductCatalogService.js';
@@ -328,6 +329,7 @@ export function StockCountWorkflow({ onBack }) {
   const api = useMemo(() => ({
     isGuest: false,
     showPhotos: true,
+    actorId,
     isMine: (line) => (actorId
       ? line.counted_by_profile_id === actorId
       : !line.counted_by_guest_id && Boolean(actorEmail) && line.counted_by_email === actorEmail),
@@ -368,6 +370,7 @@ export function StockCountScreen({ api, onBack }) {
   const [message, setMessage] = useState('');
   const [busy, setBusy] = useState(false);
   const [inviteOpen, setInviteOpen] = useState(false);
+  const [unlocatedOpen, setUnlocatedOpen] = useState(false);
   const [homeQuery, setHomeQuery] = useState('');
   const [rowQuery, setRowQuery] = useState('');
 
@@ -702,6 +705,14 @@ export function StockCountScreen({ api, onBack }) {
     </>
   );
 
+  // ── Stock with no location (staff only) ─────────────────────
+  if (unlocatedOpen && session && !api.isGuest) {
+    return (
+      <StockCountUnlocatedScreen session={session} actorId={api.actorId ?? null} locations={locations}
+        onBack={() => { setUnlocatedOpen(false); refreshCountedLines(session.id); }} />
+    );
+  }
+
   // ── Row screen ──────────────────────────────────────────────
   if (currentLocation) {
     const notInRow = Boolean(rowQueryTrim) && !palletsLoading && visiblePallets.length === 0;
@@ -946,6 +957,13 @@ export function StockCountScreen({ api, onBack }) {
             )}
 
             {homeSearchCard}
+
+            {!api.isGuest && (
+              <button type="button" onClick={() => setUnlocatedOpen(true)} data-testid="stock-count-unlocated-open"
+                style={{ width: '100%', minHeight: 56, borderRadius: 16, border: '2px dashed #fcd34d', background: 'var(--color-warning-soft)', color: 'var(--color-warning-strong)', fontSize: 15, fontWeight: 900, cursor: 'pointer', marginBottom: 14, textAlign: 'left', padding: '10px 14px' }}>
+                <IconLabel icon={Package} size={18} gap={8}>ยังไม่ระบุ Location — นับ lot ที่ยังไม่วางพาเลท</IconLabel>
+              </button>
+            )}
 
             {zone && side && (
               <>

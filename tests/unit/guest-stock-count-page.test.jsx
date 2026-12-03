@@ -63,6 +63,7 @@ describe('GuestStockCountPage', () => {
     expect(await screen.findByTestId('stock-count-guest-scope')).toHaveTextContent('สมชาย · บัญชี');
     expect(screen.queryByTestId('stock-count-submit')).toBeNull();
     expect(screen.queryByTestId('stock-count-invite-open')).toBeNull();
+    expect(screen.queryByTestId('stock-count-unlocated-open')).toBeNull();
     expect(mocks.context).toHaveBeenCalledWith('tok1', 'key1');
     expect(JSON.parse(localStorage.getItem('tgd_count_guest_tok1'))).toMatchObject({ guestKey: 'key1' });
 
