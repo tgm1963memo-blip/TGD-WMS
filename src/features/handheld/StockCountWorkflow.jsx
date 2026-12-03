@@ -1,8 +1,9 @@
-import { AlertTriangle, Camera, Check, CheckCircle2, Circle, Hourglass, Package, Pencil, Play, X } from 'lucide-react';
+import { AlertTriangle, Camera, Check, CheckCircle2, ChevronRight, Circle, Hourglass, Package, Pencil, Play, Search, X } from 'lucide-react';
 import { IconLabel } from '../../components/ui/IconLabel.jsx';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { C, TopBar, triggerSuccessFeedback, useCameraScanner } from './handheldUi.jsx';
 import { useHandheldAuth } from './HandheldContext.jsx';
+import { InviteButton, StockCountInviteSheet, scopeLabel } from './StockCountInviteSheet.jsx';
 import { getActiveLocations } from '../../services/warehouseLayoutService.js';
 import { useZonePicker, narrowSides, narrowRows, ZoneChips } from '../../components/location/ZonePicker.jsx';
 import { listCustomerProducts } from '../../services/customerProductCatalogService.js';
@@ -12,13 +13,161 @@ import {
   getOpenLocationCountSession,
   isLocationCountVariance,
   listLocationCountLines,
+  listLocationCountRowSaves,
+  parseRowSaveConflict,
   recordLocationCountRow,
+  searchLocationCountTracking,
   setLocationCountStatus,
   startLocationCount,
 } from '../../services/locationCountService.js';
 import { buildPalletCode, formatRowLabel, formatSideLabel, parseLocationCode, sortSides } from '../../utils/locationCodeUtils.js';
 import { formatFixed2 } from '../../utils/numberFormat.js';
 import { useOnlineStatus } from '../../hooks/useOnlineStatus.js';
+
+const SEARCH_MIN_CHARS = 3;
+const SEARCH_DEBOUNCE_MS = 350;
+// Several people count the same session at once (staff + invited helpers):
+// re-read what has been saved this often so row statuses stay current.
+export const LIVE_REFRESH_MS = 30_000;
+
+export function countedByName(line) {
+  if (line?.counted_by_guest_id) return `${line.counted_by_name ?? 'ผู้ช่วย'} (ผู้ช่วย)`;
+  return line?.counted_by_name || (line?.counted_by_email ? String(line.counted_by_email).split('@')[0] : 'คนอื่น');
+}
+
+// Most recent saved line on a location that someone other than this
+// counter recorded, or null.
+export function latestOtherCount(lines, locationId, isMine) {
+  return (lines ?? [])
+    .filter((l) => l.location_id === locationId && !isMine(l))
+    .sort((a, b) => String(b.counted_at ?? '').localeCompare(String(a.counted_at ?? '')))[0] ?? null;
+}
+
+// A row's save record shaped like a count line, so the same helpers work
+// for rows saved as empty (which leave no lines).
+export function rowSaveAsLine(save) {
+  return {
+    location_id: save.location_id,
+    counted_at: save.saved_at,
+    counted_by_profile_id: save.saved_by_profile_id ?? null,
+    counted_by_email: save.saved_by_email ?? null,
+    counted_by_guest_id: save.saved_by_guest_id ?? null,
+    counted_by_name: save.saved_by_name ?? null,
+  };
+}
+
+function formatClock(value) {
+  if (!value) return '';
+  try { return new Date(value).toLocaleTimeString('th-TH', { hour: '2-digit', minute: '2-digit' }); } catch { return ''; }
+}
+
+export function matchesTrackingQuery(trackingCode, query) {
+  const q = String(query ?? '').trim().toUpperCase();
+  return !q || String(trackingCode ?? '').toUpperCase().includes(q);
+}
+
+// Tracking code with the searched part marked.
+function HighlightedCode({ code, query }) {
+  const text = String(code ?? '');
+  const q = String(query ?? '').trim().toUpperCase();
+  const at = q ? text.toUpperCase().indexOf(q) : -1;
+  if (at < 0) return <span style={{ fontFamily: 'var(--font-mono)' }}>{text}</span>;
+  return (
+    <span style={{ fontFamily: 'var(--font-mono)' }}>
+      {text.slice(0, at)}
+      <mark style={{ background: '#fde68a', color: C.text, borderRadius: 3 }}>{text.slice(at, at + q.length)}</mark>
+      {text.slice(at + q.length)}
+    </span>
+  );
+}
+
+function SearchField({ id, label, value, onChange, onScan, placeholder, tone = 'gold', testId }) {
+  return (
+    <div style={{ display: 'flex', gap: 8 }}>
+      <label htmlFor={id} style={{ flex: 1, minWidth: 0, display: 'flex', alignItems: 'center', gap: 8, background: C.surface, border: `2px solid ${tone === 'amber' ? C.amber : value ? C.gold : C.border}`, borderRadius: 14, padding: '0 10px', minHeight: 52 }}>
+        <Search size={18} aria-hidden="true" color={C.textSec} style={{ flexShrink: 0 }} />
+        <input id={id} data-testid={testId} aria-label={label} type="search" inputMode="text" autoCapitalize="characters" autoComplete="off" spellCheck={false}
+          value={value} placeholder={placeholder} onChange={(e) => onChange(e.target.value)}
+          style={{ flex: 1, minWidth: 0, border: 'none', background: 'transparent', fontFamily: 'var(--font-mono)', fontSize: 17, fontWeight: 800, color: C.text, outline: 'none' }} />
+        {value && (
+          <button type="button" aria-label="ล้างคำค้น" onClick={() => onChange('')}
+            style={{ width: 32, height: 32, border: 'none', background: C.border, borderRadius: 999, color: C.textSec, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 0, cursor: 'pointer', flexShrink: 0 }}>
+            <X size={14} aria-hidden="true" />
+          </button>
+        )}
+      </label>
+      {onScan && (
+        <button type="button" aria-label="สแกน QR บนกล่อง" onClick={onScan}
+          style={{ width: 52, height: 52, borderRadius: 14, border: 'none', background: C.primary, color: C.gold, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 0, cursor: 'pointer', flexShrink: 0 }}>
+          <Camera size={22} aria-hidden="true" />
+        </button>
+      )}
+    </div>
+  );
+}
+
+function StatusPill({ counted }) {
+  return counted ? (
+    <span style={{ fontSize: 11, fontWeight: 800, color: C.green, border: `1px solid ${C.greenBorder}`, background: '#fff', borderRadius: 999, padding: '1px 8px' }}>
+      <IconLabel icon={Check} size={11} gap={3}>นับแล้ว</IconLabel>
+    </span>
+  ) : (
+    <span style={{ fontSize: 11, fontWeight: 800, color: C.textSec, border: '1px solid #cbd5e1', borderRadius: 999, padding: '1px 8px' }}>ยังไม่นับ</span>
+  );
+}
+
+function SearchHit({ hit, query, onPick }) {
+  const code = hit.pallet_no != null ? buildPalletCode(hit.location_code, hit.pallet_no) : hit.location_code;
+  const content = (
+    <>
+      <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 3 }}>
+        <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
+          <span style={{ background: C.primary, color: C.gold, borderRadius: 8, padding: '2px 8px', fontFamily: 'var(--font-mono)', fontSize: 13, fontWeight: 800 }}>{code}</span>
+          <StatusPill counted={hit.row_counted} />
+        </div>
+        <div style={{ fontWeight: 800, fontSize: 15, color: C.text, overflowWrap: 'anywhere' }}>{hit.product_name ?? '-'}</div>
+        <div style={{ fontSize: 12, color: C.textSec }}>
+          <HighlightedCode code={hit.tracking_code} query={query} />
+          {hit.lot_no ? ` · LOT ${hit.lot_no}` : ''}
+          {hit.expected_boxes != null ? ` · ${Number(hit.expected_boxes).toLocaleString()} กล่อง` : ''}
+        </div>
+      </div>
+      {onPick && <ChevronRight size={20} aria-hidden="true" color={C.textSec} />}
+    </>
+  );
+  const boxStyle = {
+    width: '100%', textAlign: 'left', font: 'inherit', color: 'inherit',
+    background: hit.row_counted ? C.greenLight : C.surface, border: `1.5px solid ${hit.row_counted ? C.greenBorder : C.border}`,
+    borderRadius: 14, padding: '10px 12px', display: 'flex', alignItems: 'center', gap: 10, minHeight: 64, boxSizing: 'border-box',
+  };
+  return onPick
+    ? <button type="button" data-testid="stock-count-search-hit" onClick={onPick} style={{ ...boxStyle, cursor: 'pointer' }}>{content}</button>
+    : <div data-testid="stock-count-search-hit" style={boxStyle}>{content}</div>;
+}
+
+// Runs api.search after the query settles; ignores stale replies.
+function useTrackingSearch(search, query, enabled) {
+  const [state, setState] = useState({ query: '', hits: [], loading: false, error: '' });
+  const seq = useRef(0);
+  useEffect(() => {
+    const q = String(query ?? '').trim();
+    if (!enabled || q.length < SEARCH_MIN_CHARS) {
+      seq.current += 1;
+      setState({ query: '', hits: [], loading: false, error: '' });
+      return undefined;
+    }
+    const mine = ++seq.current;
+    setState((prev) => ({ ...prev, loading: true, error: '' }));
+    const timer = setTimeout(async () => {
+      const { data, error } = await search(q);
+      if (mine !== seq.current) return;
+      setState({ query: q, hits: data ?? [], loading: false, error: error ? (error.message ?? 'ค้นหาไม่สำเร็จ') : '' });
+    }, SEARCH_DEBOUNCE_MS);
+    return () => clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [query, enabled]);
+  return state;
+}
 
 // Per-pallet choice while counting a row.
 //   match   -> counted = system quantity
@@ -169,19 +318,58 @@ function PalletCard({ pallet, locationCode, photo, entry, onChange, highlighted,
   );
 }
 
+
+// Staff on the handheld (logged in): any room, can start/submit a count
+// and invite helpers.
 export function StockCountWorkflow({ onBack }) {
   const { activeProfile } = useHandheldAuth();
+  const actorId = activeProfile?.id ?? null;
+  const actorEmail = activeProfile?.email ?? null;
+  const api = useMemo(() => ({
+    isGuest: false,
+    showPhotos: true,
+    isMine: (line) => (actorId
+      ? line.counted_by_profile_id === actorId
+      : !line.counted_by_guest_id && Boolean(actorEmail) && line.counted_by_email === actorEmail),
+    async load() {
+      const [locRes, openRes] = await Promise.all([getActiveLocations(), getOpenLocationCountSession()]);
+      return { locations: locRes?.data ?? [], session: openRes?.data ?? null, error: openRes?.error ?? null };
+    },
+    start: () => startLocationCount(actorId),
+    submit: (sessionId) => setLocationCountStatus(sessionId, 'SUBMITTED', { actorProfileId: actorId }),
+    async lines(sessionId) {
+      const [lines, saves] = await Promise.all([listLocationCountLines(sessionId), listLocationCountRowSaves(sessionId)]);
+      return { data: lines.data ?? [], saves: saves.error ? null : (saves.data ?? []), error: lines.error };
+    },
+    expected: (locationId) => getLocationCountExpected(locationId),
+    record: (sessionId, locationId, results, expectedVersion) => recordLocationCountRow(sessionId, locationId, results, actorId, expectedVersion),
+    search: (sessionId, query, { room = null, side = null } = {}) => searchLocationCountTracking(sessionId, query, { room, side }),
+  }), [actorId, actorEmail]);
+  return <StockCountScreen api={api} onBack={onBack} />;
+}
+
+// The counting screens. `api` is the staff adapter above or the guest one
+// built from an invite link (GuestStockCountPage); a guest's `load()` also
+// returns `scope` ({ room, side, guestName }) which locks the room/side.
+export function StockCountScreen({ api, onBack }) {
   const isOnline = useOnlineStatus();
   const [session, setSession] = useState(null);
   const [sessionLoading, setSessionLoading] = useState(true);
+  const [scope, setScope] = useState(null);
   const [locations, setLocations] = useState([]);
   const [countedLines, setCountedLines] = useState([]);
+  const [rowSaves, setRowSaves] = useState([]);
+  // Save version of the open row when it was opened (0 = nobody had saved it).
+  const baseVersionRef = useRef(0);
   const [products, setProducts] = useState(null);
   const [zone, setZone] = useState('');
   const [side, setSide] = useState('');
   const [error, setError] = useState('');
   const [message, setMessage] = useState('');
   const [busy, setBusy] = useState(false);
+  const [inviteOpen, setInviteOpen] = useState(false);
+  const [homeQuery, setHomeQuery] = useState('');
+  const [rowQuery, setRowQuery] = useState('');
 
   const [currentLocation, setCurrentLocation] = useState(null);
   const [pallets, setPallets] = useState([]);
@@ -194,11 +382,13 @@ export function StockCountWorkflow({ onBack }) {
   const [zoomUrl, setZoomUrl] = useState(null);
   const cardRefs = useRef({});
   const photoCache = useRef({});
+  const extraFormRef = useRef(null);
 
   const parsedLocations = useMemo(() => locations
     .map((l) => ({ ...l, parsed: parseLocationCode(l.code) }))
     .filter((l) => l.parsed), [locations]);
   const zones = useMemo(() => [...new Set(parsedLocations.map((l) => l.parsed.room))].sort((a, b) => a.localeCompare(b, 'th', { numeric: true })), [parsedLocations]);
+  const sidesForRoom = (room) => sortSides(new Set(parsedLocations.filter((l) => l.parsed.room === room).map((l) => l.parsed.side)));
   const countZone = useZonePicker(zone);
   const sides = useMemo(() => narrowSides(sortSides(new Set(parsedLocations.filter((l) => l.parsed.room === zone).map((l) => l.parsed.side))), countZone.activeGroup), [parsedLocations, zone, countZone.activeGroup]);
   const rowsInSide = useMemo(() => {
@@ -216,7 +406,13 @@ export function StockCountWorkflow({ onBack }) {
     });
     return map;
   }, [countedLines]);
-  const countedLocationIds = useMemo(() => new Set(countedLines.map((l) => l.location_id)), [countedLines]);
+  const saveByLocation = useMemo(() => new Map(rowSaves.map((r) => [r.location_id, r])), [rowSaves]);
+  const countedLocationIds = useMemo(() => new Set([
+    ...countedLines.map((l) => l.location_id),
+    ...rowSaves.filter((r) => r.version > 0).map((r) => r.location_id),
+  ]), [countedLines, rowSaves]);
+  // Latest save of a row by someone other than this counter (lines + empty-row saves).
+  const otherSaveOn = (locationId) => latestOtherCount([...countedLines, ...rowSaves.map(rowSaveAsLine)], locationId, api.isMine);
   // Rows saved this visit -- covers a row saved with nothing on it, which
   // leaves no count lines behind.
   const [savedLocationIds, setSavedLocationIds] = useState(new Set());
@@ -224,19 +420,30 @@ export function StockCountWorkflow({ onBack }) {
   const countedTotal = parsedLocations.filter((l) => isCounted(l.id)).length;
 
   async function refreshCountedLines(sessionId) {
-    const result = await listLocationCountLines(sessionId);
-    if (!result.error) setCountedLines(result.data ?? []);
+    const result = await api.lines(sessionId);
+    if (result.error) return;
+    setCountedLines(result.data ?? []);
+    if (result.saves) setRowSaves(result.saves);
   }
 
   useEffect(() => {
-    getActiveLocations().then(({ data }) => setLocations(data ?? []));
-    getOpenLocationCountSession().then(({ data, error: e }) => {
-      setSession(data ?? null);
+    let alive = true;
+    api.load().then(({ locations: locs, session: s, lines, saves, scope: sc, error: e }) => {
+      if (!alive) return;
+      setLocations(locs ?? []);
+      setSession(s ?? null);
+      setScope(sc ?? null);
       setSessionLoading(false);
       if (e) setError(e.message ?? 'โหลดรอบนับไม่สำเร็จ');
-      if (data?.id) refreshCountedLines(data.id);
+      if (sc?.room) setZone(sc.room);
+      if (sc?.side) setSide(sc.side);
+      if (saves) setRowSaves(saves);
+      if (lines) setCountedLines(lines);
+      else if (s?.id) refreshCountedLines(s.id);
     });
-  }, []);
+    return () => { alive = false; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [api]);
 
   useEffect(() => {
     if (!zone && zones.length === 1) setZone(zones[0]);
@@ -248,14 +455,51 @@ export function StockCountWorkflow({ onBack }) {
   // Persist the in-progress row so a dropped signal / closed tab doesn't lose it.
   useEffect(() => {
     if (!session?.id || !currentLocation?.id) return;
-    writeDraft(session.id, currentLocation.id, { entries, extras });
+    writeDraft(session.id, currentLocation.id, { entries, extras, baseVersion: baseVersionRef.current });
   }, [entries, extras, session?.id, currentLocation?.id]);
+
+  const hasExtraForm = Boolean(extraForm);
+  useEffect(() => {
+    if (hasExtraForm) extraFormRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
+  }, [hasExtraForm]);
+
+  // Keep row statuses current while others count the same session; also
+  // refresh as soon as the phone comes back to this tab.
+  useEffect(() => {
+    if (!session?.id) return undefined;
+    const tick = () => {
+      if (document.visibilityState === 'hidden' || navigator.onLine === false) return;
+      refreshCountedLines(session.id);
+    };
+    const timer = setInterval(tick, LIVE_REFRESH_MS);
+    const onVisible = () => { if (document.visibilityState === 'visible') tick(); };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => { clearInterval(timer); document.removeEventListener('visibilitychange', onVisible); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [session?.id]);
 
   const { trigger: openScanner, el: scannerEl } = useCameraScanner((value) => handleScan(value));
 
+  // ── Search ──
+  const rowQueryTrim = rowQuery.trim();
+  const visiblePallets = rowQueryTrim ? pallets.filter((p) => matchesTrackingQuery(p.tracking_code, rowQueryTrim)) : pallets;
+  const homeSearch = useTrackingSearch(
+    (q) => api.search(session?.id, q, { room: zone || null }),
+    homeQuery,
+    Boolean(session?.id && zone && !currentLocation),
+  );
+  // Nothing in this row matches: look for the pallet elsewhere.
+  const elsewhere = useTrackingSearch(
+    (q) => api.search(session?.id, q, {}),
+    rowQuery,
+    Boolean(session?.id && currentLocation && !palletsLoading && rowQueryTrim && visiblePallets.length === 0),
+  );
+  const elsewhereHits = elsewhere.hits.filter((h) => h.location_id !== currentLocation?.id);
+  const locationById = (id) => locations.find((l) => l.id === id) ?? null;
+
   async function handleStart() {
     setBusy(true); setError('');
-    const { data, error: e } = await startLocationCount(activeProfile?.id ?? null);
+    const { data, error: e } = await api.start();
     setBusy(false);
     if (e) { setError(e.message ?? 'เริ่มรอบนับไม่สำเร็จ'); return; }
     setSession(data);
@@ -270,10 +514,13 @@ export function StockCountWorkflow({ onBack }) {
     return loaded;
   }
 
-  async function openLocation(location) {
+  async function openLocation(location, { query = '' } = {}) {
     setCurrentLocation(location);
     setPallets([]); setPhotos({}); setError(''); setMessage(''); setHighlightId(null); setExtraForm(null);
+    setRowQuery(query);
     const draft = session?.id ? readDraft(session.id, location.id) : null;
+    // A draft keeps the version it started from, so saves made meanwhile are caught.
+    baseVersionRef.current = Number.isInteger(draft?.baseVersion) ? draft.baseVersion : (saveByLocation.get(location.id)?.version ?? 0);
     const saved = linesByLocation.get(location.id) ?? [];
     // Re-opening a saved row shows what was recorded, unless a newer draft exists.
     const savedEntries = {};
@@ -292,11 +539,19 @@ export function StockCountWorkflow({ onBack }) {
     setExtras(draft?.extras ?? savedExtras);
 
     setPalletsLoading(true);
-    const { data, error: e } = await getLocationCountExpected(location.id);
+    const { data, error: e } = await api.expected(location.id);
     setPalletsLoading(false);
     if (e) { setError(e.message ?? 'โหลดรายการพาเลทไม่สำเร็จ'); return; }
     setPallets(data);
 
+    const q = String(query ?? '').trim();
+    const matches = q ? data.filter((p) => matchesTrackingQuery(p.tracking_code, q)) : [];
+    if (matches.length === 1) {
+      setHighlightId(matches[0].allocation_id);
+      setTimeout(() => cardRefs.current[matches[0].allocation_id]?.scrollIntoView?.({ behavior: 'smooth', block: 'center' }), 50);
+    }
+
+    if (!api.showPhotos) return;
     const missingPhotoItems = data.filter((p) => p.deposit_line_id && !(p.deposit_line_id in photoCache.current));
     if (missingPhotoItems.length) {
       const catalog = await ensureProducts();
@@ -313,23 +568,42 @@ export function StockCountWorkflow({ onBack }) {
     setPallets([]);
     setEntries({});
     setExtras([]);
+    setRowQuery('');
   }
 
   function handleScan(value) {
-    const code = String(value ?? '').trim().toLowerCase();
-    if (!code) return;
-    const match = pallets.find((p) => (p.tracking_code ?? '').toLowerCase() === code);
+    const raw = String(value ?? '').trim();
+    if (!raw) return;
+    const match = pallets.find((p) => (p.tracking_code ?? '').toLowerCase() === raw.toLowerCase());
     if (match) {
       triggerSuccessFeedback();
+      setRowQuery('');
       setHighlightId(match.allocation_id);
-      cardRefs.current[match.allocation_id]?.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
+      setTimeout(() => cardRefs.current[match.allocation_id]?.scrollIntoView?.({ behavior: 'smooth', block: 'center' }), 50);
       if (!entries[match.allocation_id]?.mode) {
         setEntries((prev) => ({ ...prev, [match.allocation_id]: { ...prev[match.allocation_id], mode: 'match' } }));
       }
       return;
     }
-    setExtraForm({ trackingCode: String(value).trim(), productName: '', boxes: '', weight: '', note: '' });
-    setMessage(`ไม่พบ ${String(value).trim()} ในแถวนี้ — บันทึกเป็นพาเลทที่ไม่อยู่ในระบบได้ด้านล่าง`);
+    // Not on this row: the search panel looks for it elsewhere.
+    setRowQuery(raw);
+  }
+
+  function startExtra(fields = {}) {
+    setExtraForm({ trackingCode: '', productName: '', boxes: '', weight: '', note: '', ...fields });
+  }
+
+  // The pallet is physically here but the system has it on another row.
+  function recordMisplaced(hit) {
+    startExtra({
+      trackingCode: hit.tracking_code ?? '',
+      productName: hit.product_name ?? '',
+      boxes: hit.expected_boxes != null ? String(hit.expected_boxes) : '',
+      weight: hit.expected_weight != null ? String(hit.expected_weight) : '',
+      note: `ในระบบอยู่ที่ ${hit.pallet_no != null ? buildPalletCode(hit.location_code, hit.pallet_no) : hit.location_code}`,
+    });
+    setRowQuery('');
+    setMessage('ตรวจจำนวนที่นับได้จริง แล้วกด "เพิ่ม"');
   }
 
   const doneCount = pallets.filter((p) => entries[p.allocation_id]?.mode).length;
@@ -339,8 +613,9 @@ export function StockCountWorkflow({ onBack }) {
     if (!allDone) {
       const firstPending = pallets.find((p) => !entries[p.allocation_id]?.mode);
       if (firstPending) {
+        if (!visiblePallets.includes(firstPending)) setRowQuery('');
         setHighlightId(firstPending.allocation_id);
-        cardRefs.current[firstPending.allocation_id]?.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
+        setTimeout(() => cardRefs.current[firstPending.allocation_id]?.scrollIntoView?.({ behavior: 'smooth', block: 'center' }), 50);
       }
       setError(`ยังไม่ได้นับอีก ${pallets.length - doneCount} พาเลท`);
       return;
@@ -348,7 +623,27 @@ export function StockCountWorkflow({ onBack }) {
     if (!isOnline) { setError('ออฟไลน์อยู่ — ข้อมูลที่กรอกถูกเก็บไว้ในเครื่องแล้ว กรุณาบันทึกอีกครั้งเมื่อมีสัญญาณ'); return; }
     setBusy(true); setError('');
     const results = buildCountResults(pallets, entries, extras);
-    const { error: e } = await recordLocationCountRow(session.id, currentLocation.id, results, activeProfile?.id ?? null);
+    const overwriteQuestion = (who) => `แถวนี้ ${countedByName(who)} นับไปแล้วเมื่อ ${formatClock(who.counted_at)} — บันทึกทับไหม?`;
+    let expectedVersion = baseVersionRef.current;
+    // Already known that someone else saved this row: ask first.
+    const known = otherSaveOn(currentLocation.id);
+    if (known) {
+      if (!window.confirm(overwriteQuestion(known))) { setBusy(false); return; }
+      expectedVersion = Math.max(expectedVersion, saveByLocation.get(currentLocation.id)?.version ?? 0);
+    }
+    let { data: saved, error: e } = await api.record(session.id, currentLocation.id, results, expectedVersion);
+    // The database refused: someone saved it after we last looked.
+    const conflict = parseRowSaveConflict(e);
+    if (conflict) {
+      const who = rowSaveAsLine({ ...conflict, location_id: currentLocation.id });
+      if (!window.confirm(overwriteQuestion(who))) {
+        setBusy(false);
+        await refreshCountedLines(session.id);
+        return;
+      }
+      ({ data: saved, error: e } = await api.record(session.id, currentLocation.id, results, conflict.version));
+    }
+    if (!e && Number.isInteger(saved?.version)) baseVersionRef.current = saved.version;
     setBusy(false);
     if (e) { setError(e.message ?? 'บันทึกไม่สำเร็จ'); return; }
     triggerSuccessFeedback();
@@ -367,7 +662,7 @@ export function StockCountWorkflow({ onBack }) {
       : `ยืนยันส่งผลการนับ ${session.count_no}?`;
     if (!window.confirm(confirmText)) return;
     setBusy(true); setError('');
-    const { error: e } = await setLocationCountStatus(session.id, 'SUBMITTED', { actorProfileId: activeProfile?.id ?? null });
+    const { error: e } = await api.submit(session.id);
     setBusy(false);
     if (e) { setError(e.message ?? 'ส่งผลการนับไม่สำเร็จ'); return; }
     setMessage(`ส่งผลการนับ ${session.count_no} แล้ว — แอดมินตรวจได้ที่เมนู "นับสต็อก"`);
@@ -392,6 +687,10 @@ export function StockCountWorkflow({ onBack }) {
           <img src={zoomUrl} alt="" style={{ maxWidth: '100%', maxHeight: '100%', objectFit: 'contain' }} />
         </button>
       )}
+      {inviteOpen && session && (
+        <StockCountInviteSheet session={session} zones={zones} defaultRoom={zone} defaultSide={side}
+          sidesForRoom={sidesForRoom} onClose={() => setInviteOpen(false)} />
+      )}
     </div>
   );
 
@@ -405,24 +704,86 @@ export function StockCountWorkflow({ onBack }) {
 
   // ── Row screen ──────────────────────────────────────────────
   if (currentLocation) {
+    const notInRow = Boolean(rowQueryTrim) && !palletsLoading && visiblePallets.length === 0;
+    const otherOnRow = otherSaveOn(currentLocation.id);
     return page(
       <>
         <TopBar title={`นับ ${currentLocation.code}`} subtitle={`${session?.count_no ?? ''} · นับแล้ว ${doneCount}/${pallets.length} พาเลท`} onBack={closeLocation} />
         <div data-testid="stock-count-scroll" style={{ flex: 1, minHeight: 0, overflowY: 'auto', WebkitOverflowScrolling: 'touch', padding: '16px 12px 140px' }}>
           {banner}
-          <button type="button" onClick={openScanner}
-            style={{ width: '100%', minHeight: 52, borderRadius: 16, border: `2px dashed ${C.border}`, background: C.surface, fontSize: 15, fontWeight: 800, color: C.text, cursor: 'pointer', marginBottom: 16 }}>
-            <IconLabel icon={Camera} size={18} gap={8}>สแกน QR บนกล่อง เพื่อหาพาเลท</IconLabel>
-          </button>
+          {otherOnRow && (
+            <div data-testid="stock-count-row-counted-by-other" style={{ padding: '10px 14px', background: 'var(--color-warning-soft)', border: '1.5px solid #fcd34d', borderRadius: 14, color: 'var(--color-warning-strong)', fontSize: 13, fontWeight: 700, marginBottom: 12 }}>
+              <IconLabel icon={AlertTriangle} size={16} gap={6}>
+                แถวนี้ {countedByName(otherOnRow)} บันทึกไว้แล้วเมื่อ {formatClock(otherOnRow.counted_at)} — ถ้าบันทึกอีกครั้งจะแทนที่ผลเดิม
+              </IconLabel>
+            </div>
+          )}
+          <div style={{ marginBottom: 12 }}>
+            <SearchField id="stock-count-row-search" testId="stock-count-row-search" label="ค้นหารหัสติดตามในแถวนี้"
+              placeholder="ค้นหารหัสติดตาม / เลขท้าย" value={rowQuery} onChange={setRowQuery} onScan={openScanner}
+              tone={notInRow ? 'amber' : 'gold'} />
+          </div>
+
+          {rowQueryTrim && visiblePallets.length > 0 && (
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, marginBottom: 10 }}>
+              <span data-testid="stock-count-row-search-summary" style={{ fontSize: 13, fontWeight: 800, background: '#fef3c7', color: C.goldText, borderRadius: 999, padding: '4px 12px' }}>
+                พบ {visiblePallets.length} จาก {pallets.length} พาเลท
+              </span>
+              <button type="button" onClick={() => setRowQuery('')}
+                style={{ font: 'inherit', fontSize: 13, fontWeight: 800, color: C.frost, background: 'none', border: 'none', minHeight: 44, padding: '0 4px', cursor: 'pointer' }}>
+                แสดงทั้งหมด ({pallets.length})
+              </button>
+            </div>
+          )}
+
+          {notInRow && (
+            <section data-testid="stock-count-not-in-row" style={{ background: '#fffbeb', border: '2px solid #fcd34d', borderRadius: 18, padding: 14, marginBottom: 16, display: 'grid', gap: 10 }}>
+              <div style={{ color: '#92400e', fontWeight: 900, fontSize: 15 }}>
+                <IconLabel icon={AlertTriangle} size={18} gap={8}>ไม่อยู่ในแถวนี้</IconLabel>
+              </div>
+              {rowQueryTrim.length < SEARCH_MIN_CHARS && <span style={{ fontSize: 13, color: '#78350f' }}>พิมพ์อย่างน้อย {SEARCH_MIN_CHARS} ตัวเพื่อค้นหาในแถวอื่น</span>}
+              {elsewhere.loading && <span style={{ fontSize: 13, color: '#78350f' }}>กำลังค้นหาแถวอื่น...</span>}
+              {elsewhere.error && <span style={{ fontSize: 13, color: C.red, fontWeight: 700 }}>{elsewhere.error}</span>}
+              {!elsewhere.loading && elsewhereHits.slice(0, 3).map((hit) => {
+                const target = locationById(hit.location_id);
+                return (
+                  <div key={hit.allocation_id} style={{ display: 'grid', gap: 8 }}>
+                    <span style={{ fontSize: 12, color: C.textSec, fontWeight: 700 }}>ในระบบบันทึกไว้ที่</span>
+                    <SearchHit hit={hit} query={rowQueryTrim} />
+                    <button type="button" onClick={() => recordMisplaced(hit)}
+                      style={{ minHeight: 48, borderRadius: 14, border: 'none', background: C.primary, color: '#fff', fontSize: 15, fontWeight: 800, cursor: 'pointer' }}>
+                      เจอที่แถวนี้ — บันทึกว่าอยู่ผิดแถว
+                    </button>
+                    {target && (
+                      <button type="button" onClick={() => openLocation(target, { query: hit.tracking_code ?? rowQueryTrim })}
+                        style={{ minHeight: 48, borderRadius: 14, border: `1.5px solid ${C.border}`, background: C.surface, color: C.text, fontSize: 15, fontWeight: 800, cursor: 'pointer' }}>
+                        ไปนับแถว {hit.location_code}
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+              {!elsewhere.loading && !elsewhere.error && elsewhere.query && elsewhereHits.length === 0 && (
+                <>
+                  <span style={{ fontSize: 13, color: '#78350f' }}>ไม่พบรหัสนี้ในพาเลทที่มีสต็อกในระบบ</span>
+                  <button type="button" onClick={() => { startExtra({ trackingCode: rowQueryTrim }); setRowQuery(''); }}
+                    style={{ minHeight: 48, borderRadius: 14, border: 'none', background: C.primary, color: '#fff', fontSize: 15, fontWeight: 800, cursor: 'pointer' }}>
+                    + บันทึกเป็นพาเลทที่ไม่อยู่ในระบบ
+                  </button>
+                </>
+              )}
+              {elsewhereHits.length > 0 && <span style={{ fontSize: 12, color: '#78350f' }}>ที่กรอกในแถวนี้เก็บไว้ในเครื่องแล้ว กลับมาทำต่อได้</span>}
+            </section>
+          )}
 
           {palletsLoading && <div style={{ color: C.muted, textAlign: 'center', padding: 24 }}>กำลังโหลดพาเลท...</div>}
-          {!palletsLoading && pallets.length === 0 && (
+          {!palletsLoading && pallets.length === 0 && !rowQueryTrim && (
             <div style={{ background: C.surface, borderRadius: 16, padding: 20, textAlign: 'center', color: C.textSec, fontWeight: 700, marginBottom: 16 }}>
               ในระบบไม่มีสินค้าที่แถวนี้ — ถ้าเจอของ ให้เพิ่มเป็นพาเลทที่ไม่อยู่ในระบบ
             </div>
           )}
 
-          {pallets.map((p) => (
+          {visiblePallets.map((p) => (
             <PalletCard key={p.allocation_id} pallet={p} locationCode={currentLocation.code}
               photo={photos[p.deposit_line_id]} entry={entries[p.allocation_id]}
               highlighted={highlightId === p.allocation_id} onZoom={setZoomUrl}
@@ -443,16 +804,16 @@ export function StockCountWorkflow({ onBack }) {
           ))}
 
           {extraForm ? (
-            <div style={{ background: C.surface, border: `2px solid ${C.border}`, borderRadius: 16, padding: 14, marginBottom: 16 }}>
+            <div ref={extraFormRef} data-testid="stock-count-extra-form" style={{ background: C.surface, border: `2px solid ${C.border}`, borderRadius: 16, padding: 14, marginBottom: 16 }}>
               <div style={{ fontWeight: 900, marginBottom: 10 }}>+ พาเลทที่ไม่อยู่ในระบบ</div>
               <div style={{ display: 'grid', gap: 8 }}>
-                <input type="text" placeholder="รหัสติดตาม (ถ้ามี)" value={extraForm.trackingCode} onChange={(e) => setExtraForm({ ...extraForm, trackingCode: e.target.value })} style={{ ...selectStyle, fontWeight: 600 }} />
-                <input type="text" placeholder="ชื่อสินค้า" value={extraForm.productName} onChange={(e) => setExtraForm({ ...extraForm, productName: e.target.value })} style={{ ...selectStyle, fontWeight: 600 }} />
+                <input type="text" aria-label="รหัสติดตาม" placeholder="รหัสติดตาม (ถ้ามี)" value={extraForm.trackingCode} onChange={(e) => setExtraForm({ ...extraForm, trackingCode: e.target.value })} style={{ ...selectStyle, fontWeight: 600 }} />
+                <input type="text" aria-label="ชื่อสินค้า" placeholder="ชื่อสินค้า" value={extraForm.productName} onChange={(e) => setExtraForm({ ...extraForm, productName: e.target.value })} style={{ ...selectStyle, fontWeight: 600 }} />
                 <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
-                  <input type="number" inputMode="numeric" min="0" placeholder="กล่อง" value={extraForm.boxes} onChange={(e) => setExtraForm({ ...extraForm, boxes: e.target.value })} style={qtyInputStyle} />
-                  <input type="number" inputMode="decimal" min="0" placeholder="กก." value={extraForm.weight} onChange={(e) => setExtraForm({ ...extraForm, weight: e.target.value })} style={qtyInputStyle} />
+                  <input type="number" inputMode="numeric" min="0" aria-label="กล่อง" placeholder="กล่อง" value={extraForm.boxes} onChange={(e) => setExtraForm({ ...extraForm, boxes: e.target.value })} style={qtyInputStyle} />
+                  <input type="number" inputMode="decimal" min="0" aria-label="กก." placeholder="กก." value={extraForm.weight} onChange={(e) => setExtraForm({ ...extraForm, weight: e.target.value })} style={qtyInputStyle} />
                 </div>
-                <input type="text" placeholder="หมายเหตุ" value={extraForm.note} onChange={(e) => setExtraForm({ ...extraForm, note: e.target.value })} style={{ ...selectStyle, fontWeight: 600 }} />
+                <input type="text" aria-label="หมายเหตุ" placeholder="หมายเหตุ" value={extraForm.note} onChange={(e) => setExtraForm({ ...extraForm, note: e.target.value })} style={{ ...selectStyle, fontWeight: 600 }} />
                 <div style={{ display: 'flex', gap: 8 }}>
                   <button type="button" onClick={() => setExtraForm(null)} style={{ flex: 1, minHeight: 48, borderRadius: 12, border: `1px solid ${C.border}`, background: C.surface, fontWeight: 800, cursor: 'pointer' }}>ยกเลิก</button>
                   <button type="button" disabled={!(extraForm.trackingCode.trim() || extraForm.productName.trim()) || !(Number(extraForm.boxes) > 0 || Number(extraForm.weight) > 0)}
@@ -462,7 +823,7 @@ export function StockCountWorkflow({ onBack }) {
               </div>
             </div>
           ) : (
-            <button type="button" onClick={() => setExtraForm({ trackingCode: '', productName: '', boxes: '', weight: '', note: '' })}
+            <button type="button" onClick={() => startExtra()}
               style={{ width: '100%', minHeight: 48, borderRadius: 14, border: `1.5px solid ${C.border}`, background: C.surface, fontWeight: 800, color: C.textSec, cursor: 'pointer' }}>
               + พบพาเลทที่ไม่อยู่ในระบบ
             </button>
@@ -480,45 +841,111 @@ export function StockCountWorkflow({ onBack }) {
   }
 
   // ── Home screen ─────────────────────────────────────────────
+  const homeSearchCard = session && zone && (
+    <div style={{ background: C.surface, border: `2px solid ${homeQuery ? C.primary : C.border}`, borderRadius: 18, padding: 12, display: 'grid', gap: 10, marginBottom: 14, boxShadow: homeQuery ? '0 10px 30px rgba(15,23,42,0.12)' : C.shadow }}>
+      <label htmlFor="stock-count-home-search" style={{ fontSize: 12, color: C.textSec, fontWeight: 700 }}>
+        {api.isGuest && scope ? `ค้นหารหัสติดตามใน${scopeLabel(scope.room, scope.side)}` : `ค้นหารหัสติดตามทั้งห้อง ${zone}`}
+      </label>
+      <SearchField id="stock-count-home-search" testId="stock-count-home-search" label="ค้นหารหัสติดตาม"
+        placeholder="รหัสติดตาม หรือเลขท้าย" value={homeQuery} onChange={setHomeQuery} />
+      {homeQuery.trim() && homeQuery.trim().length < SEARCH_MIN_CHARS && (
+        <span style={{ fontSize: 12, color: C.textSec }}>พิมพ์อย่างน้อย {SEARCH_MIN_CHARS} ตัว</span>
+      )}
+      {homeSearch.loading && <span style={{ fontSize: 13, color: C.textSec }}>กำลังค้นหา...</span>}
+      {homeSearch.error && <span style={{ fontSize: 13, color: C.red, fontWeight: 700 }}>{homeSearch.error}</span>}
+      {!homeSearch.loading && homeSearch.query && (
+        homeSearch.hits.length ? (
+          <>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', gap: 8 }}>
+              <span data-testid="stock-count-home-search-summary" style={{ fontSize: 13, fontWeight: 800, color: C.text }}>
+                พบ {homeSearch.hits.length}{homeSearch.hits.length >= 30 ? '+' : ''} พาเลท ใน {new Set(homeSearch.hits.map((h) => h.location_id)).size} แถว
+              </span>
+              <span style={{ fontSize: 12, color: C.textSec }}>แตะเพื่อไปนับแถวนั้น</span>
+            </div>
+            {homeSearch.hits.map((hit) => (
+              <SearchHit key={hit.allocation_id} hit={hit} query={homeSearch.query}
+                onPick={() => openLocation(locationById(hit.location_id) ?? { id: hit.location_id, code: hit.location_code }, { query: homeSearch.query })} />
+            ))}
+          </>
+        ) : (
+          <span style={{ fontSize: 13, color: C.textSec, fontWeight: 700 }}>ไม่พบรหัสนี้{api.isGuest ? 'ในพื้นที่ที่ได้รับเชิญ' : `ในห้อง ${zone}`}</span>
+        )
+      )}
+    </div>
+  );
+
   return page(
     <>
-      <TopBar title="นับสต็อก" subtitle={session ? `${session.count_no} · นับแล้ว ${countedTotal}/${parsedLocations.length} Location` : 'เดินนับทีละแถว'} onBack={onBack} />
+      <TopBar title="นับสต็อก" subtitle={session ? `${session.count_no} · นับแล้ว ${countedTotal}/${parsedLocations.length} Location` : 'เดินนับทีละแถว'} onBack={onBack}
+        badge={!api.isGuest && session ? <InviteButton onClick={() => setInviteOpen(true)} /> : null} />
       <div style={{ flex: 1, minHeight: 0, overflowY: 'auto', WebkitOverflowScrolling: 'touch', padding: '16px 12px 32px' }}>
         {banner}
         {sessionLoading ? (
           <div style={{ color: C.muted, textAlign: 'center', padding: 24 }}>กำลังโหลด...</div>
         ) : !session ? (
-          <div style={{ background: C.surface, borderRadius: 20, padding: 24, textAlign: 'center', boxShadow: C.shadow }}>
-            <div style={{ fontSize: 15, color: C.textSec, fontWeight: 700, marginBottom: 16 }}>ยังไม่มีรอบนับที่เปิดอยู่</div>
-            <button type="button" disabled={busy || !isOnline} onClick={handleStart} data-testid="stock-count-start"
-              style={{ width: '100%', padding: 18, borderRadius: 18, border: 'none', background: C.primary, color: C.gold, fontSize: 18, fontWeight: 900, cursor: 'pointer' }}>
-              <IconLabel icon={Play} size={20} gap={8}>เริ่มรอบนับใหม่</IconLabel>
-            </button>
-          </div>
+          api.isGuest ? (
+            <div style={{ background: C.surface, borderRadius: 20, padding: 24, textAlign: 'center', boxShadow: C.shadow, color: C.textSec, fontWeight: 700 }}>รอบนับนี้ปิดแล้ว</div>
+          ) : (
+            <div style={{ background: C.surface, borderRadius: 20, padding: 24, textAlign: 'center', boxShadow: C.shadow }}>
+              <div style={{ fontSize: 15, color: C.textSec, fontWeight: 700, marginBottom: 16 }}>ยังไม่มีรอบนับที่เปิดอยู่</div>
+              <button type="button" disabled={busy || !isOnline} onClick={handleStart} data-testid="stock-count-start"
+                style={{ width: '100%', padding: 18, borderRadius: 18, border: 'none', background: C.primary, color: C.gold, fontSize: 18, fontWeight: 900, cursor: 'pointer' }}>
+                <IconLabel icon={Play} size={20} gap={8}>เริ่มรอบนับใหม่</IconLabel>
+              </button>
+            </div>
+          )
         ) : (
           <>
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10, marginBottom: 14 }}>
-              <label>
-                <div style={{ fontSize: 12, color: C.textSec, fontWeight: 700, marginBottom: 4 }}>ห้อง / โซน</div>
-                <select value={zone} onChange={(e) => { setZone(e.target.value); setSide(''); }} style={selectStyle}>
-                  <option value="">— เลือก —</option>
-                  {zones.map((z) => <option key={z} value={z}>{z}</option>)}
-                </select>
-              </label>
-              <label>
-                <div style={{ fontSize: 12, color: C.textSec, fontWeight: 700, marginBottom: 4 }}>ฝั่ง</div>
-                <select value={side} onChange={(e) => setSide(e.target.value)} disabled={!zone} style={selectStyle}>
-                  <option value="">— เลือก —</option>
-                  {sides.map((s) => <option key={s} value={s}>{formatSideLabel(s)}</option>)}
-                </select>
-              </label>
-            </div>
-            <ZoneChips
-              size="lg"
-              roomGroups={countZone.roomGroups}
-              groupId={countZone.groupId}
-              onPick={(g) => { countZone.setGroupId(g?.id ?? ''); if (g) setSide(g.side); }}
-            />
+            {api.isGuest && scope ? (
+              <div data-testid="stock-count-guest-scope" style={{ background: C.surface, border: `1.5px solid ${C.border}`, borderRadius: 16, padding: 12, marginBottom: 14, display: 'grid', gap: 8 }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
+                  <span style={{ fontSize: 12, color: C.textSec, fontWeight: 700 }}>นับได้ที่</span>
+                  <span style={{ fontSize: 14, fontWeight: 900, color: C.text }}>{scopeLabel(scope.room, scope.side)}</span>
+                </div>
+                {scope.guestName && (
+                  <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
+                    <span style={{ fontSize: 12, color: C.textSec, fontWeight: 700 }}>ชื่อผู้นับ</span>
+                    <span style={{ fontSize: 14, fontWeight: 800, color: C.text }}>{scope.guestName}</span>
+                  </div>
+                )}
+                {!scope.side && sides.length > 1 && (
+                  <label>
+                    <div style={{ fontSize: 12, color: C.textSec, fontWeight: 700, marginBottom: 4 }}>ฝั่ง</div>
+                    <select value={side} onChange={(e) => setSide(e.target.value)} style={selectStyle}>
+                      <option value="">— เลือก —</option>
+                      {sides.map((s) => <option key={s} value={s}>{formatSideLabel(s)}</option>)}
+                    </select>
+                  </label>
+                )}
+              </div>
+            ) : (
+              <>
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10, marginBottom: 14 }}>
+                  <label>
+                    <div style={{ fontSize: 12, color: C.textSec, fontWeight: 700, marginBottom: 4 }}>ห้อง / โซน</div>
+                    <select value={zone} onChange={(e) => { setZone(e.target.value); setSide(''); }} style={selectStyle}>
+                      <option value="">— เลือก —</option>
+                      {zones.map((z) => <option key={z} value={z}>{z}</option>)}
+                    </select>
+                  </label>
+                  <label>
+                    <div style={{ fontSize: 12, color: C.textSec, fontWeight: 700, marginBottom: 4 }}>ฝั่ง</div>
+                    <select value={side} onChange={(e) => setSide(e.target.value)} disabled={!zone} style={selectStyle}>
+                      <option value="">— เลือก —</option>
+                      {sides.map((s) => <option key={s} value={s}>{formatSideLabel(s)}</option>)}
+                    </select>
+                  </label>
+                </div>
+                <ZoneChips
+                  size="lg"
+                  roomGroups={countZone.roomGroups}
+                  groupId={countZone.groupId}
+                  onPick={(g) => { countZone.setGroupId(g?.id ?? ''); if (g) setSide(g.side); }}
+                />
+              </>
+            )}
+
+            {homeSearchCard}
 
             {zone && side && (
               <>
@@ -548,10 +975,16 @@ export function StockCountWorkflow({ onBack }) {
               </>
             )}
 
-            <button type="button" disabled={busy || !isOnline} onClick={handleSubmitSession} data-testid="stock-count-submit"
-              style={{ width: '100%', marginTop: 28, padding: 16, borderRadius: 16, border: `2px solid ${C.green}`, background: C.surface, color: C.green, fontSize: 16, fontWeight: 900, cursor: 'pointer' }}>
-              <IconLabel icon={Check} size={18} gap={8}>ส่งผลการนับ ({countedTotal} Location)</IconLabel>
-            </button>
+            {api.isGuest ? (
+              <p style={{ marginTop: 24, fontSize: 13, color: C.textSec, textAlign: 'center' }}>
+                นับเสร็จแต่ละแถวกด "บันทึกแถวนี้" · แอดมินจะเป็นคนส่งผลการนับ
+              </p>
+            ) : (
+              <button type="button" disabled={busy || !isOnline} onClick={handleSubmitSession} data-testid="stock-count-submit"
+                style={{ width: '100%', marginTop: 28, padding: 16, borderRadius: 16, border: `2px solid ${C.green}`, background: C.surface, color: C.green, fontSize: 16, fontWeight: 900, cursor: 'pointer' }}>
+                <IconLabel icon={Check} size={18} gap={8}>ส่งผลการนับ ({countedTotal} Location)</IconLabel>
+              </button>
+            )}
           </>
         )}
       </div>

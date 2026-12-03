@@ -41,13 +41,17 @@ export async function getLocationCountExpected(locationId) {
 
 // results: [{ allocation_id?, counted_boxes, counted_weight, note?,
 // tracking_code?, product_name?, customer_product_code?, lot_no? }]
-export async function recordLocationCountRow(sessionId, locationId, results, actorProfileId = null) {
+// expectedVersion: the row's save version when it was opened (0 = nobody
+// had saved it). A newer save by someone else makes the RPC refuse with
+// code TG409 -- see parseRowSaveConflict.
+export async function recordLocationCountRow(sessionId, locationId, results, actorProfileId = null, expectedVersion = null) {
   if (!supabase) return missingSupabaseClientResult();
   const { data, error } = await supabase.rpc('tgd_record_location_count_row', {
     p_session_id: sessionId,
     p_location_id: locationId,
     p_results: results ?? [],
     p_actor_profile_id: actorProfileId,
+    p_expected_version: expectedVersion,
   });
   return { data: data ?? null, error };
 }
@@ -102,4 +106,77 @@ export async function listLocationCountLines(sessionId) {
     .order('location_code', { ascending: true })
     .order('pallet_no', { ascending: true, nullsFirst: false });
   return { data: data ?? [], error };
+}
+
+// Pallets whose tracking code contains the query (3+ characters), in a
+// room (and side) when given. Each hit carries its location and whether
+// that row is already counted in the session.
+export async function searchLocationCountTracking(sessionId, query, { room = null, side = null } = {}) {
+  if (!supabase) return missingSupabaseClientResult();
+  const { data, error } = await supabase.rpc('tgd_location_count_search_tracking', {
+    p_session_id: sessionId,
+    p_query: query,
+    p_room: room,
+    p_side: side,
+  });
+  return { data: Array.isArray(data) ? data : [], error };
+}
+
+// ── Guest invite links (staff side) ──────────────────────────────────
+
+export const LOCATION_COUNT_INVITE_EXPIRY_OPTIONS = Object.freeze([
+  { value: '', label: 'จนกว่าจะปิดรอบนับ' },
+  { value: '4', label: '4 ชั่วโมง' },
+  { value: '8', label: '8 ชั่วโมง' },
+  { value: '24', label: '24 ชั่วโมง' },
+]);
+
+export function buildLocationCountInviteUrl(token, origin = globalThis.location?.origin ?? '') {
+  return `${origin}/count/${token}`;
+}
+
+export async function createLocationCountInvite(sessionId, { room, side = null, expiresHours = null }) {
+  if (!supabase) return missingSupabaseClientResult();
+  const { data, error } = await supabase.rpc('tgd_create_location_count_invite', {
+    p_session_id: sessionId,
+    p_room: room,
+    p_side: side || null,
+    p_expires_hours: expiresHours ? Number(expiresHours) : null,
+  });
+  return { data: data ?? null, error };
+}
+
+export async function listLocationCountInvites(sessionId) {
+  if (!supabase) return missingSupabaseClientResult();
+  const { data, error } = await supabase.rpc('tgd_list_location_count_invites', { p_session_id: sessionId });
+  return { data: Array.isArray(data) ? data : [], error };
+}
+
+export async function revokeLocationCountInvite(inviteId) {
+  if (!supabase) return missingSupabaseClientResult();
+  const { data, error } = await supabase.rpc('tgd_revoke_location_count_invite', { p_invite_id: inviteId });
+  return { data: data ?? null, error };
+}
+
+// Who last saved each row of a session and its version (rows saved as
+// empty included).
+export async function listLocationCountRowSaves(sessionId) {
+  if (!supabase) return missingSupabaseClientResult();
+  if (!sessionId) return { data: [], error: null };
+  const { data, error } = await supabase
+    .from('tgd_location_count_row_saves')
+    .select('*')
+    .eq('session_id', sessionId)
+    .gt('version', 0);
+  return { data: data ?? [], error };
+}
+
+// The row was saved by someone else after this counter opened it:
+// { version, saved_at, saved_by_name, saved_by_guest_id }, else null.
+export function parseRowSaveConflict(error) {
+  if (error?.code !== 'TG409') return null;
+  try {
+    const detail = typeof error.details === 'string' ? JSON.parse(error.details) : error.details;
+    return detail && Number.isInteger(detail.version) ? detail : null;
+  } catch { return null; }
 }
