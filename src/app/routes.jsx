@@ -24,6 +24,8 @@ import { CustomerProductServiceRatesPage } from '../features/admin/CustomerProdu
 import { RolePermissionsAdminPage } from '../features/admin/RolePermissionsAdminPage.jsx';
 import { OpeningBalanceImportPage } from '../features/admin/OpeningBalanceImportPage.jsx';
 
+import { GuestStockCountPage } from '../features/stockCount/GuestStockCountPage.jsx';
+
 import { AuthGuard } from '../features/auth/AuthGuard.jsx';
 import { RoutePermissionGuard } from '../features/auth/RoutePermissionGuard.jsx';
 import { LoginPage } from '../features/auth/LoginPage.jsx';
@@ -54,6 +56,8 @@ export function AppRoutes() {
       <Route path="/login" element={<LoginPage />} />
       <Route path="/forgot-password" element={<ForgotPasswordPage />} />
       <Route path="/reset-password" element={<ResetPasswordPage />} />
+      {/* Public: stock-count invite link, no login (see GuestStockCountPage). */}
+      <Route path="/count/:token" element={<GuestStockCountPage />} />
       <Route element={<AuthGuard />}>
         <Route element={<RoutePermissionGuard />}>
           <Route path="/handheld" element={<HandheldPage />} />

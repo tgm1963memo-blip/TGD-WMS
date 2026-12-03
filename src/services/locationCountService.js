@@ -103,3 +103,53 @@ export async function listLocationCountLines(sessionId) {
     .order('pallet_no', { ascending: true, nullsFirst: false });
   return { data: data ?? [], error };
 }
+
+// Pallets whose tracking code contains the query (3+ characters), in a
+// room (and side) when given. Each hit carries its location and whether
+// that row is already counted in the session.
+export async function searchLocationCountTracking(sessionId, query, { room = null, side = null } = {}) {
+  if (!supabase) return missingSupabaseClientResult();
+  const { data, error } = await supabase.rpc('tgd_location_count_search_tracking', {
+    p_session_id: sessionId,
+    p_query: query,
+    p_room: room,
+    p_side: side,
+  });
+  return { data: Array.isArray(data) ? data : [], error };
+}
+
+// ── Guest invite links (staff side) ──────────────────────────────────
+
+export const LOCATION_COUNT_INVITE_EXPIRY_OPTIONS = Object.freeze([
+  { value: '', label: 'จนกว่าจะปิดรอบนับ' },
+  { value: '4', label: '4 ชั่วโมง' },
+  { value: '8', label: '8 ชั่วโมง' },
+  { value: '24', label: '24 ชั่วโมง' },
+]);
+
+export function buildLocationCountInviteUrl(token, origin = globalThis.location?.origin ?? '') {
+  return `${origin}/count/${token}`;
+}
+
+export async function createLocationCountInvite(sessionId, { room, side = null, expiresHours = null }) {
+  if (!supabase) return missingSupabaseClientResult();
+  const { data, error } = await supabase.rpc('tgd_create_location_count_invite', {
+    p_session_id: sessionId,
+    p_room: room,
+    p_side: side || null,
+    p_expires_hours: expiresHours ? Number(expiresHours) : null,
+  });
+  return { data: data ?? null, error };
+}
+
+export async function listLocationCountInvites(sessionId) {
+  if (!supabase) return missingSupabaseClientResult();
+  const { data, error } = await supabase.rpc('tgd_list_location_count_invites', { p_session_id: sessionId });
+  return { data: Array.isArray(data) ? data : [], error };
+}
+
+export async function revokeLocationCountInvite(inviteId) {
+  if (!supabase) return missingSupabaseClientResult();
+  const { data, error } = await supabase.rpc('tgd_revoke_location_count_invite', { p_invite_id: inviteId });
+  return { data: data ?? null, error };
+}

@@ -57,6 +57,12 @@ function diff(counted, expected) {
   return round2(Number(counted ?? 0) - Number(expected ?? 0));
 }
 
+// A helper who joined through an invite link has a name but no login.
+export function countedByLabel(line) {
+  if (line?.counted_by_guest_id || (!line?.counted_by_email && line?.counted_by_name)) return `${line.counted_by_name ?? 'ผู้ช่วย'} (ผู้ช่วย)`;
+  return line?.counted_by_email ?? '';
+}
+
 export function StockCountReviewPage() {
   const { role } = useUserRole();
   const canReview = canReviewLocationCount(role);
@@ -144,7 +150,7 @@ export function StockCountReviewPage() {
       'ต่าง (กก.)': diff(l.counted_weight, l.expected_weight),
       'ผล': LOCATION_COUNT_RESULT_LABELS[l.result] ?? l.result,
       'หมายเหตุ': l.note ?? '',
-      'ผู้นับ': l.counted_by_email ?? '',
+      'ผู้นับ': countedByLabel(l),
       'เวลานับ': formatDateTime(l.counted_at),
     }));
     downloadExcelRows(rows, EXPORT_HEADERS, `stock-count-${selected.count_no}.xlsx`, 'ผลการนับ');
@@ -260,7 +266,7 @@ export function StockCountReviewPage() {
                         <td><Badge label={LOCATION_COUNT_RESULT_LABELS[l.result] ?? l.result} color={RESULT_COLORS[l.result] ?? '#64748b'} /></td>
                         <td>
                           <div>{l.note ?? ''}</div>
-                          <div style={{ fontSize: 11, color: 'var(--tgd-muted-text)' }}>{l.counted_by_email ?? ''} · {formatDateTime(l.counted_at)}</div>
+                          <div style={{ fontSize: 11, color: 'var(--tgd-muted-text)' }}>{countedByLabel(l)} · {formatDateTime(l.counted_at)}</div>
                         </td>
                       </tr>
                     );
