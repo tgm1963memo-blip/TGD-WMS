@@ -1,4 +1,4 @@
-import { ArrowLeft, Check, PartyPopper, Search, UserPlus } from 'lucide-react';
+import { ArrowLeft, Check, PartyPopper, Search, SlidersHorizontal, UserPlus } from 'lucide-react';
 import { IconLabel } from '../../components/ui/IconLabel.jsx';
 import { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
@@ -11,6 +11,7 @@ import { resolveCountPhotoUrls } from '../../services/customerDocumentAttachment
 import {
   LOCATION_COUNT_RESULT_LABELS,
   LOCATION_COUNT_STATUS_LABELS,
+  canAdjustLocationCount,
   canReviewLocationCount,
   isLocationCountVariance,
   listLocationCountLines,
@@ -21,6 +22,7 @@ import {
 import { getActiveLocations } from '../../services/warehouseLayoutService.js';
 import { StockCountInviteSheet } from '../handheld/StockCountInviteSheet.jsx';
 import { StockCountFullReport } from './StockCountFullReport.jsx';
+import { StockCountAdjustView } from './StockCountAdjustView.jsx';
 import { downloadExcelRows } from '../../utils/excelFileUtils.js';
 import { formatFixed2, round2 } from '../../utils/numberFormat.js';
 import { buildPalletCode, parseLocationCode, sortSides } from '../../utils/locationCodeUtils.js';
@@ -83,6 +85,7 @@ export function filterCountLines(lines, query) {
 export function StockCountReviewPage() {
   const { role } = useUserRole();
   const canReview = canReviewLocationCount(role);
+  const canAdjust = canAdjustLocationCount(role);
   const zoneGroups = useAllLocationGroups();
   const [sessions, setSessions] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -97,7 +100,8 @@ export function StockCountReviewPage() {
   const [query, setQuery] = useState('');
   const [stockHits, setStockHits] = useState({ query: '', hits: [], loading: false });
   const [inviteOpen, setInviteOpen] = useState(false);
-  // 'lines' = what was counted; 'full' = whole warehouse incl. not counted / no location.
+  // 'lines' = what was counted; 'full' = whole warehouse incl. not counted / no location;
+  // 'adjust' = fix pallets to the count.
   const [view, setView] = useState('lines');
   const [locations, setLocations] = useState([]);
   const canInvite = COUNT_STAFF_ROLES.includes(role);
@@ -157,6 +161,14 @@ export function StockCountReviewPage() {
     }
   }
 
+  // After an adjustment: status may now be REVIEWED; lines stay as counted.
+  async function refreshSelected() {
+    if (!selected) return;
+    const refreshed = await loadSessions();
+    const next = refreshed.find((s) => s.id === selected.id);
+    if (next) setSelected(next);
+  }
+
   async function changeStatus(status) {
     if (!selected) return;
     const confirmText = status === 'CANCELLED' ? `ยกเลิกรอบนับ ${selected.count_no}?` : `บันทึกว่าตรวจผลการนับ ${selected.count_no} แล้ว?`;
@@ -181,6 +193,7 @@ export function StockCountReviewPage() {
       locations: new Set(lines.filter((l) => l.location_id).map((l) => l.location_id)).size,
       unlocatedLots: lines.filter((l) => !l.location_id).length,
       byResult,
+      variances: lines.filter(isLocationCountVariance).length,
       boxDiff: round2(lines.reduce((s, l) => s + diff(l.counted_boxes, l.expected_boxes), 0)),
       weightDiff: round2(lines.reduce((s, l) => s + diff(l.counted_weight, l.expected_weight), 0)),
     };
@@ -212,7 +225,7 @@ export function StockCountReviewPage() {
 
   return (
     <section className={getPageShellClassName()}>
-      <PageHeader title="นับสต็อก" description="ผลการนับสต็อกจากศูนย์สแกน — ระบบไม่ปรับยอดเอง หากต้องแก้ ให้แก้ที่หน้า ยอดคงเหลือ → จัดการ Location" />
+      <PageHeader title="นับสต็อก" description="ผลการนับสต็อกจากศูนย์สแกน — ระบบไม่ปรับยอดเอง กด ปรับยอดตามผลนับ เพื่อแก้พาเลทตามที่นับได้ (หรือแก้เองที่ ยอดคงเหลือ → จัดการ Location)" />
       {error && <div className="banner banner-danger" role="alert" style={{ marginBottom: 16 }}>{error}</div>}
 
       {!selected ? (
@@ -254,23 +267,34 @@ export function StockCountReviewPage() {
               เริ่ม {formatDateTime(selected.started_at)} · {selected.started_by_email ?? '-'}
               {selected.reviewed_at ? ` · ตรวจแล้ว ${formatDateTime(selected.reviewed_at)}` : ''}
             </span>
-            {canInvite && selected.status === 'OPEN' && (
-              <button type="button" className="btn btn-primary btn-sm" style={{ marginLeft: 'auto' }} onClick={() => setInviteOpen(true)} data-testid="stock-count-review-invite">
-                <IconLabel icon={UserPlus} size={14} gap={6}>ชวนคนช่วยนับ (ส่งลิงก์)</IconLabel>
-              </button>
-            )}
+            <div style={{ marginLeft: 'auto', display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+              {canInvite && selected.status === 'OPEN' && (
+                <button type="button" className="btn btn-secondary btn-sm" onClick={() => setInviteOpen(true)} data-testid="stock-count-review-invite">
+                  <IconLabel icon={UserPlus} size={14} gap={6}>ชวนคนช่วยนับ (ส่งลิงก์)</IconLabel>
+                </button>
+              )}
+              {canAdjust && selected.status !== 'CANCELLED' && view !== 'adjust' && (
+                <button type="button" className="btn btn-primary btn-sm" onClick={() => setView('adjust')} data-testid="stock-count-open-adjust">
+                  <IconLabel icon={SlidersHorizontal} size={14} gap={6}>ปรับยอดตามผลนับ{summary.variances ? ` (${summary.variances})` : ''}</IconLabel>
+                </button>
+              )}
+            </div>
           </div>
           {inviteOpen && (
             <StockCountInviteSheet session={selected} zones={rooms} defaultRoom={rooms[0] ?? ''} defaultSide=""
               sidesForRoom={sidesForRoom} onClose={() => setInviteOpen(false)} />
           )}
 
-          <div role="tablist" aria-label="มุมมอง" style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginBottom: 16 }}>
+          {view === 'adjust' && (
+            <StockCountAdjustView session={selected} onBack={() => setView('lines')} onChanged={() => refreshSelected()} />
+          )}
+
+          {view !== 'adjust' && <div role="tablist" aria-label="มุมมอง" style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginBottom: 16 }}>
             <button type="button" role="tab" aria-selected={view === 'lines'} className={`btn btn-sm ${view === 'lines' ? 'btn-primary' : 'btn-secondary'}`}
               onClick={() => setView('lines')} data-testid="stock-count-view-lines">ผลการนับ</button>
             <button type="button" role="tab" aria-selected={view === 'full'} className={`btn btn-sm ${view === 'full' ? 'btn-primary' : 'btn-secondary'}`}
               onClick={() => setView('full')} data-testid="stock-count-view-full">รายงานครบทุกรายการ (รวมที่ยังไม่นับ / ยังไม่ระบุ Location)</button>
-          </div>
+          </div>}
 
           {view === 'full' && (
             <div style={{ marginBottom: 12 }}>
@@ -391,7 +415,7 @@ export function StockCountReviewPage() {
 
           </>)}
 
-          {canReview && (selected.status === 'SUBMITTED' || selected.status === 'OPEN') && (
+          {canReview && view !== 'adjust' && (selected.status === 'SUBMITTED' || selected.status === 'OPEN') && (
             <div style={{ marginTop: 20, display: 'flex', gap: 10, alignItems: 'flex-end', flexWrap: 'wrap' }}>
               {selected.status === 'SUBMITTED' && (
                 <>

@@ -213,3 +213,40 @@ export async function getLocationCountFullReport(sessionId) {
   const { data, error } = await supabase.rpc('tgd_location_count_full_report', { p_session_id: sessionId });
   return { data: Array.isArray(data) ? data : [], error };
 }
+
+// ── Adjust pallets to the count ("ปรับยอดตามผลนับ") ──────────────────
+// Only pallet allocations change (where a lot sits, boxes per pallet); the
+// lot balance, withdrawals and billing never do. See
+// supabase/migrations/20261204090000_location_count_adjust_from_count.sql.
+
+export const canAdjustLocationCount = canReviewLocationCount;
+
+// { session_status, items: [{ key, action, status, reason, ... }], history: [...] }
+// action: SET_QTY | REMOVE | MOVE | PLACE | MANUAL
+// status: READY | DONE | STALE | MANUAL
+export async function getLocationCountAdjustPlan(sessionId) {
+  if (!supabase) return missingSupabaseClientResult();
+  const { data, error } = await supabase.rpc('tgd_location_count_adjust_plan', { p_session_id: sessionId });
+  return { data: data ?? null, error };
+}
+
+export async function applyLocationCountAdjustments(sessionId, itemKeys, reason, { markReviewed = false, actorProfileId = null } = {}) {
+  if (!supabase) return missingSupabaseClientResult();
+  const { data, error } = await supabase.rpc('tgd_apply_location_count_adjustments', {
+    p_session_id: sessionId,
+    p_item_keys: itemKeys,
+    p_reason: reason,
+    p_mark_reviewed: Boolean(markReviewed),
+    p_actor_profile_id: actorProfileId,
+  });
+  return { data: data ?? null, error };
+}
+
+export async function undoLocationCountAdjustment(adjustmentId, actorProfileId = null) {
+  if (!supabase) return missingSupabaseClientResult();
+  const { data, error } = await supabase.rpc('tgd_undo_location_count_adjustment', {
+    p_adjustment_id: adjustmentId,
+    p_actor_profile_id: actorProfileId,
+  });
+  return { data: data ?? null, error };
+}
