@@ -6,7 +6,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
   open: vi.fn(), lines: vi.fn(), saves: vi.fn(), expected: vi.fn(), unlocated: vi.fn(), recordUnlocated: vi.fn(),
-  locations: vi.fn(),
+  locations: vi.fn(), search: vi.fn(), record: vi.fn(),
 }));
 vi.mock('../../src/features/handheld/HandheldContext.jsx', () => ({ useHandheldAuth: () => ({ activeProfile: { id: 'p1', email: 'staff@x' } }) }));
 vi.mock('../../src/services/locationCountService.js', async (importOriginal) => ({
@@ -17,7 +17,8 @@ vi.mock('../../src/services/locationCountService.js', async (importOriginal) => 
   getLocationCountExpected: mocks.expected,
   listUnlocatedForCount: mocks.unlocated,
   recordUnlocatedCount: mocks.recordUnlocated,
-  searchLocationCountTracking: vi.fn().mockResolvedValue({ data: [], error: null }),
+  searchLocationCountTracking: mocks.search,
+  recordLocationCountRow: mocks.record,
 }));
 vi.mock('../../src/services/customerDocumentAttachmentService.js', () => ({ resolveCountPhotoUrls: vi.fn().mockResolvedValue({ data: {} }) }));
 vi.mock('../../src/services/customerProductCatalogService.js', () => ({ listCustomerProducts: vi.fn().mockResolvedValue({ data: [] }) }));
@@ -39,6 +40,9 @@ beforeEach(() => {
   mocks.saves.mockResolvedValue({ data: [], error: null });
   mocks.unlocated.mockResolvedValue({ data: lots, error: null });
   mocks.recordUnlocated.mockResolvedValue({ data: { version: 1, result: 'MATCH' }, error: null });
+  mocks.search.mockResolvedValue({ data: [], error: null });
+  mocks.record.mockResolvedValue({ data: { version: 1 }, error: null });
+  mocks.expected.mockResolvedValue({ data: [], error: null });
 });
 
 async function openUnlocated() {
@@ -121,6 +125,51 @@ describe('StockCountUnlocatedScreen', () => {
   });
 });
 
+const unlocatedHit = {
+  kind: 'UNLOCATED', allocation_id: null, deposit_line_id: 'dl9', location_id: null, location_code: null, pallet_no: null,
+  tracking_code: 'XX261020016', product_name: 'Smoked bacon short', lot_no: '282', customer_name: 'Cust A',
+  expected_boxes: 100, expected_weight: 500, row_counted: false,
+};
+
+describe('finding a lot with no location', () => {
+  it('offers to add it to the row being counted, prefilled', async () => {
+    render(<StockCountWorkflow onBack={() => {}} />);
+    fireEvent.click((await screen.findAllByTestId('stock-count-row'))[0]);
+    await screen.findByTestId('stock-count-row-search');
+    mocks.search.mockResolvedValue({ data: [unlocatedHit], error: null });
+    fireEvent.change(screen.getByTestId('stock-count-row-search'), { target: { value: '261020016' } });
+
+    const panel = await screen.findByTestId('stock-count-not-in-row');
+    expect(await within(panel).findByText('มีในระบบ แต่ยังไม่ระบุ Location')).toBeInTheDocument();
+    expect(within(panel).queryByRole('button', { name: /ไปนับแถว/ })).toBeNull();
+    fireEvent.click(within(panel).getByTestId('stock-count-add-found-here'));
+    const form = await screen.findByTestId('stock-count-extra-form');
+    expect(within(form).getByLabelText('รหัสติดตาม')).toHaveValue('XX261020016');
+    expect(within(form).getByLabelText('กล่อง')).toHaveValue(100);
+    expect(within(form).getByLabelText('หมายเหตุ')).toHaveValue('ในระบบยังไม่ระบุ Location');
+
+    fireEvent.click(within(form).getByRole('button', { name: 'เพิ่ม' }));
+    fireEvent.click(screen.getByTestId('stock-count-save-row'));
+    await waitFor(() => expect(mocks.record).toHaveBeenCalledWith('s1', 'loc1', [
+      { tracking_code: 'XX261020016', product_name: 'Smoked bacon short', counted_boxes: 100, counted_weight: 500, note: 'ในระบบยังไม่ระบุ Location' },
+    ], 'p1', 0));
+  });
+
+  it('opens the unlocated list on that lot from the home search', async () => {
+    mocks.search.mockResolvedValue({ data: [unlocatedHit], error: null });
+    mocks.unlocated.mockResolvedValue({ data: [...lots, { ...lots[0], deposit_line_id: 'dl9', tracking_code: 'XX261020016', product_name: 'Smoked bacon short', counted: true, result: 'MATCH', version: 1 }], error: null });
+    render(<StockCountWorkflow onBack={() => {}} />);
+    fireEvent.change(await screen.findByTestId('stock-count-home-search'), { target: { value: '261020016' } });
+    expect(await screen.findByTestId('stock-count-home-search-summary')).toHaveTextContent('พบ 1 lot ยังไม่ระบุ Location');
+    fireEvent.click(screen.getByTestId('stock-count-search-hit'));
+    await screen.findByTestId('stock-count-unlocated');
+    expect(screen.getByTestId('unlocated-search')).toHaveValue('XX261020016');
+    // Shown even though it is already counted.
+    await waitFor(() => expect(screen.getAllByTestId('unlocated-lot-card')).toHaveLength(1));
+    expect(screen.getByText('Smoked bacon short')).toBeInTheDocument();
+  });
+});
+
 describe('location count unlocated migration', () => {
   const root = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
   const sql = readFileSync(resolve(root, 'supabase/migrations/20261203120000_location_count_unlocated_and_full_report.sql'), 'utf8').replace(/\r\n/g, '\n');
@@ -138,5 +187,22 @@ describe('location count unlocated migration', () => {
   it('locks a lot save with a version and one line per lot', () => {
     expect(sql).toContain("errcode = 'TG409'");
     expect(sql).toMatch(/create unique index if not exists tgd_location_count_lines_unlocated_lot_idx[\s\S]+?where location_id is null;/);
+  });
+});
+
+describe('search includes unlocated lots migration', () => {
+  const root = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
+  const sql = readFileSync(resolve(root, 'supabase/migrations/20261203130000_location_count_search_includes_unlocated.sql'), 'utf8').replace(/\r\n/g, '\n');
+
+  it('adds unlocated lots to the staff search only', () => {
+    const staff = sql.match(/create or replace function public\.tgd_location_count_search_tracking\([\s\S]+?\n\$\$;/)?.[0] ?? '';
+    expect(staff).toContain('perform public.tgd_location_count_assert_staff();');
+    expect(staff).toContain("'kind', 'UNLOCATED'");
+    expect(sql).not.toContain('tgd_guest_count_search');
+  });
+
+  it('counts a lot found on a row as counted in the report', () => {
+    expect(sql).toContain("when cl.allocation_id is null and cl.deposit_line_id is not null then 'FOUND_ELSEWHERE'");
+    expect(sql).toContain('where cl.session_id = p_session_id and cl.allocation_id is null and cl.deposit_line_id = u.deposit_line_id');
   });
 });

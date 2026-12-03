@@ -117,13 +117,19 @@ function StatusPill({ counted }) {
   );
 }
 
+export const isUnlocatedHit = (hit) => hit?.kind === 'UNLOCATED';
+export const searchHitKey = (hit) => hit.allocation_id ?? `u-${hit.deposit_line_id}`;
+
 function SearchHit({ hit, query, onPick }) {
-  const code = hit.pallet_no != null ? buildPalletCode(hit.location_code, hit.pallet_no) : hit.location_code;
+  const unlocated = isUnlocatedHit(hit);
+  const code = unlocated ? 'ยังไม่ระบุ Location' : hit.pallet_no != null ? buildPalletCode(hit.location_code, hit.pallet_no) : hit.location_code;
   const content = (
     <>
       <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 3 }}>
         <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
-          <span style={{ background: C.primary, color: C.gold, borderRadius: 8, padding: '2px 8px', fontFamily: 'var(--font-mono)', fontSize: 13, fontWeight: 800 }}>{code}</span>
+          <span style={unlocated
+            ? { background: 'var(--color-warning-soft)', color: 'var(--color-warning-strong)', border: '1px solid #fcd34d', borderRadius: 8, padding: '2px 8px', fontSize: 12, fontWeight: 800 }
+            : { background: C.primary, color: C.gold, borderRadius: 8, padding: '2px 8px', fontFamily: 'var(--font-mono)', fontSize: 13, fontWeight: 800 }}>{code}</span>
           <StatusPill counted={hit.row_counted} />
         </div>
         <div style={{ fontWeight: 800, fontSize: 15, color: C.text, overflowWrap: 'anywhere' }}>{hit.product_name ?? '-'}</div>
@@ -371,6 +377,8 @@ export function StockCountScreen({ api, onBack }) {
   const [busy, setBusy] = useState(false);
   const [inviteOpen, setInviteOpen] = useState(false);
   const [unlocatedOpen, setUnlocatedOpen] = useState(false);
+  const [unlocatedQuery, setUnlocatedQuery] = useState('');
+  const openUnlocated = (query = '') => { setUnlocatedQuery(query); setUnlocatedOpen(true); };
   const [homeQuery, setHomeQuery] = useState('');
   const [rowQuery, setRowQuery] = useState('');
 
@@ -603,7 +611,9 @@ export function StockCountScreen({ api, onBack }) {
       productName: hit.product_name ?? '',
       boxes: hit.expected_boxes != null ? String(hit.expected_boxes) : '',
       weight: hit.expected_weight != null ? String(hit.expected_weight) : '',
-      note: `ในระบบอยู่ที่ ${hit.pallet_no != null ? buildPalletCode(hit.location_code, hit.pallet_no) : hit.location_code}`,
+      note: isUnlocatedHit(hit)
+        ? 'ในระบบยังไม่ระบุ Location'
+        : `ในระบบอยู่ที่ ${hit.pallet_no != null ? buildPalletCode(hit.location_code, hit.pallet_no) : hit.location_code}`,
     });
     setRowQuery('');
     setMessage('ตรวจจำนวนที่นับได้จริง แล้วกด "เพิ่ม"');
@@ -708,7 +718,7 @@ export function StockCountScreen({ api, onBack }) {
   // ── Stock with no location (staff only) ─────────────────────
   if (unlocatedOpen && session && !api.isGuest) {
     return (
-      <StockCountUnlocatedScreen session={session} actorId={api.actorId ?? null} locations={locations}
+      <StockCountUnlocatedScreen session={session} actorId={api.actorId ?? null} locations={locations} initialQuery={unlocatedQuery}
         onBack={() => { setUnlocatedOpen(false); refreshCountedLines(session.id); }} />
     );
   }
@@ -756,14 +766,17 @@ export function StockCountScreen({ api, onBack }) {
               {elsewhere.loading && <span style={{ fontSize: 13, color: '#78350f' }}>กำลังค้นหาแถวอื่น...</span>}
               {elsewhere.error && <span style={{ fontSize: 13, color: C.red, fontWeight: 700 }}>{elsewhere.error}</span>}
               {!elsewhere.loading && elsewhereHits.slice(0, 3).map((hit) => {
-                const target = locationById(hit.location_id);
+                const target = hit.location_id ? locationById(hit.location_id) : null;
+                const unlocated = isUnlocatedHit(hit);
                 return (
-                  <div key={hit.allocation_id} style={{ display: 'grid', gap: 8 }}>
-                    <span style={{ fontSize: 12, color: C.textSec, fontWeight: 700 }}>ในระบบบันทึกไว้ที่</span>
+                  <div key={searchHitKey(hit)} style={{ display: 'grid', gap: 8 }}>
+                    <span style={{ fontSize: 12, color: C.textSec, fontWeight: 700 }}>
+                      {unlocated ? 'มีในระบบ แต่ยังไม่ระบุ Location' : 'ในระบบบันทึกไว้ที่'}
+                    </span>
                     <SearchHit hit={hit} query={rowQueryTrim} />
-                    <button type="button" onClick={() => recordMisplaced(hit)}
+                    <button type="button" onClick={() => recordMisplaced(hit)} data-testid="stock-count-add-found-here"
                       style={{ minHeight: 48, borderRadius: 14, border: 'none', background: C.primary, color: '#fff', fontSize: 15, fontWeight: 800, cursor: 'pointer' }}>
-                      เจอที่แถวนี้ — บันทึกว่าอยู่ผิดแถว
+                      {unlocated ? 'เจอที่แถวนี้ — เพิ่มเข้าแถวนี้' : 'เจอที่แถวนี้ — บันทึกว่าอยู่ผิดแถว'}
                     </button>
                     {target && (
                       <button type="button" onClick={() => openLocation(target, { query: hit.tracking_code ?? rowQueryTrim })}
@@ -776,7 +789,7 @@ export function StockCountScreen({ api, onBack }) {
               })}
               {!elsewhere.loading && !elsewhere.error && elsewhere.query && elsewhereHits.length === 0 && (
                 <>
-                  <span style={{ fontSize: 13, color: '#78350f' }}>ไม่พบรหัสนี้ในพาเลทที่มีสต็อกในระบบ</span>
+                  <span style={{ fontSize: 13, color: '#78350f' }}>ไม่พบรหัสนี้ในสต็อกของระบบ</span>
                   <button type="button" onClick={() => { startExtra({ trackingCode: rowQueryTrim }); setRowQuery(''); }}
                     style={{ minHeight: 48, borderRadius: 14, border: 'none', background: C.primary, color: '#fff', fontSize: 15, fontWeight: 800, cursor: 'pointer' }}>
                     + บันทึกเป็นพาเลทที่ไม่อยู่ในระบบ
@@ -869,13 +882,22 @@ export function StockCountScreen({ api, onBack }) {
           <>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', gap: 8 }}>
               <span data-testid="stock-count-home-search-summary" style={{ fontSize: 13, fontWeight: 800, color: C.text }}>
-                พบ {homeSearch.hits.length}{homeSearch.hits.length >= 30 ? '+' : ''} พาเลท ใน {new Set(homeSearch.hits.map((h) => h.location_id)).size} แถว
+                {(() => {
+                  const onRows = homeSearch.hits.filter((h) => !isUnlocatedHit(h));
+                  const off = homeSearch.hits.length - onRows.length;
+                  const parts = [];
+                  if (onRows.length) parts.push(`พบ ${onRows.length}${onRows.length >= 30 ? '+' : ''} พาเลท ใน ${new Set(onRows.map((h) => h.location_id)).size} แถว`);
+                  if (off) parts.push(`${onRows.length ? '' : 'พบ '}${off} lot ยังไม่ระบุ Location`);
+                  return parts.join(' · ');
+                })()}
               </span>
               <span style={{ fontSize: 12, color: C.textSec }}>แตะเพื่อไปนับแถวนั้น</span>
             </div>
             {homeSearch.hits.map((hit) => (
-              <SearchHit key={hit.allocation_id} hit={hit} query={homeSearch.query}
-                onPick={() => openLocation(locationById(hit.location_id) ?? { id: hit.location_id, code: hit.location_code }, { query: homeSearch.query })} />
+              <SearchHit key={searchHitKey(hit)} hit={hit} query={homeSearch.query}
+                onPick={() => (isUnlocatedHit(hit)
+                  ? openUnlocated(hit.tracking_code ?? homeSearch.query)
+                  : openLocation(locationById(hit.location_id) ?? { id: hit.location_id, code: hit.location_code }, { query: homeSearch.query }))} />
             ))}
           </>
         ) : (
@@ -959,7 +981,7 @@ export function StockCountScreen({ api, onBack }) {
             {homeSearchCard}
 
             {!api.isGuest && (
-              <button type="button" onClick={() => setUnlocatedOpen(true)} data-testid="stock-count-unlocated-open"
+              <button type="button" onClick={() => openUnlocated()} data-testid="stock-count-unlocated-open"
                 style={{ width: '100%', minHeight: 56, borderRadius: 16, border: '2px dashed #fcd34d', background: 'var(--color-warning-soft)', color: 'var(--color-warning-strong)', fontSize: 15, fontWeight: 900, cursor: 'pointer', marginBottom: 14, textAlign: 'left', padding: '10px 14px' }}>
                 <IconLabel icon={Package} size={18} gap={8}>ยังไม่ระบุ Location — นับ lot ที่ยังไม่วางพาเลท</IconLabel>
               </button>
