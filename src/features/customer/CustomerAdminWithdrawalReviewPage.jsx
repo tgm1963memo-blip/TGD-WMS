@@ -20,6 +20,7 @@ import {
   setWithdrawalConfirmedDispatchDate,
   cancelCustomerWithdrawalRequest,
   adminRecallWithdrawalToSubmitted,
+  adminRecallCompletedWithdrawal,
   enqueueCustomerWithdrawalNotification,
   recordWithdrawalLinePick,
   updateWithdrawalLineAdminNote,
@@ -171,6 +172,8 @@ export function CustomerAdminWithdrawalReviewPage() {
   const [cancelComment, setCancelComment] = useState('');
   const [recallOpen, setRecallOpen] = useState(false);
   const [recallComment, setRecallComment] = useState('');
+  const [recallCompletedOpen, setRecallCompletedOpen] = useState(false);
+  const [recallCompletedComment, setRecallCompletedComment] = useState('');
   const [confirmDateOpen, setConfirmDateOpen] = useState(false);
   const [confirmDate, setConfirmDate] = useState('');
   const [notifyOpen, setNotifyOpen] = useState(false);
@@ -696,6 +699,9 @@ export function CustomerAdminWithdrawalReviewPage() {
       ? 'เริ่มบันทึกเวลาจ่ายสินค้าแล้ว ถอยสถานะไม่ได้'
       : '';
   const canRecallToSubmitted = canWrite && selected && ['ADMIN_REVIEWING', 'ADMIN_ACCEPTED', 'WAREHOUSE_PICKING'].includes(selected.status);
+  // tgd_admin_recall_completed_withdrawal_request: COMPLETED -> WAREHOUSE_PICKING.
+  // The billed-invoice guard is server-side only.
+  const canRecallCompleted = canWrite && selected && selected.status === 'COMPLETED';
   const canCancel = canWrite && selected && !['COMPLETED', 'DISPATCHED', 'CANCELLED', 'REJECTED', 'ADMIN_REJECTED'].includes(selected.status);
 
   // The handheld requires a goods-on-truck photo before loading can be
@@ -989,6 +995,25 @@ export function CustomerAdminWithdrawalReviewPage() {
     await refreshLines(selectedId);
     setRecallOpen(false);
     setRecallComment('');
+  }
+
+  async function handleRecallCompleted() {
+    if (!selectedId) return;
+    setSubmitting(true);
+    setError('');
+    const result = await adminRecallCompletedWithdrawal(selectedId, recallCompletedComment || null);
+    setSubmitting(false);
+    if (result.error) {
+      setError(result.error.message ?? 'ถอยสถานะไม่สำเร็จ');
+      setRecallCompletedOpen(false);
+      return;
+    }
+    const newStatus = result.data?.status ?? 'WAREHOUSE_PICKING';
+    setActionMsg('ถอยสถานะกลับเป็นกำลังจัดสินค้าแล้ว');
+    setRows((prev) => prev.map((r) => (r.id === selectedId ? { ...r, status: newStatus } : r)));
+    await refreshLines(selectedId);
+    setRecallCompletedOpen(false);
+    setRecallCompletedComment('');
   }
 
   async function handleSaveRecount() {
@@ -1333,6 +1358,17 @@ export function CustomerAdminWithdrawalReviewPage() {
                 type="button"
               >
                 ถอยกลับเป็นลูกค้าส่ง
+              </button>
+            ) : null}
+            {canRecallCompleted ? (
+              <button
+                className="btn btn-secondary"
+                data-testid="btn-recall-completed-withdrawal"
+                disabled={submitting}
+                onClick={() => { setRecallCompletedComment(''); setRecallCompletedOpen(true); }}
+                type="button"
+              >
+                ถอยสถานะ (กลับไปกำลังจัดสินค้า)
               </button>
             ) : null}
             {canCancel ? (
@@ -2061,6 +2097,39 @@ export function CustomerAdminWithdrawalReviewPage() {
             rows={3}
             value={recallComment}
             onChange={(e) => setRecallComment(e.target.value)}
+            placeholder="ระบุสาเหตุที่ถอยสถานะ..."
+          />
+        </label>
+      </Modal>
+
+      {/* Recall-completed modal */}
+      <Modal
+        isOpen={recallCompletedOpen}
+        onClose={() => setRecallCompletedOpen(false)}
+        title="ถอยสถานะใบเบิกที่เสร็จสิ้นแล้ว"
+        size="sm"
+        footer={(
+          <div className="action-row">
+            <button className="btn btn-primary" data-testid="btn-confirm-recall-completed" disabled={submitting} onClick={handleRecallCompleted} type="button">
+              {submitting ? '...' : 'ยืนยันถอยสถานะ'}
+            </button>
+            <button className="btn btn-secondary" onClick={() => setRecallCompletedOpen(false)} type="button">
+              {t('cancel')}
+            </button>
+          </div>
+        )}
+      >
+        <p style={{ marginTop: 0 }}>
+          ใบเบิก {selected?.withdrawal_no} จะกลับไปเป็นสถานะ "กำลังจัดสินค้า" เพื่อแก้ไขรายการ แล้วกดยืนยันจ่ายสินค้าใหม่อีกครั้ง
+          จำนวนที่หยิบแล้ว เวลาเบิกจ่าย ทะเบียนรถ และอุณหภูมิจะยังอยู่เหมือนเดิม
+        </p>
+        <label className="form-field">
+          <span>หมายเหตุ (ไม่บังคับ)</span>
+          <textarea
+            className="form-control"
+            rows={3}
+            value={recallCompletedComment}
+            onChange={(e) => setRecallCompletedComment(e.target.value)}
             placeholder="ระบุสาเหตุที่ถอยสถานะ..."
           />
         </label>
