@@ -16,6 +16,8 @@ import {
   canAdjustLocationCount,
   canCorrectLocationCountLine,
   cleanLocationCountNote,
+  countLineCustomerKey,
+  countLineCustomers,
   locationCountOutcome,
   canReviewLocationCount,
   isLocationCountVariance,
@@ -41,11 +43,11 @@ const OUTCOME_COLORS = {
 const STATUS_COLORS = { OPEN: '#2563eb', SUBMITTED: '#d97706', REVIEWED: '#059669', CANCELLED: '#94a3b8' };
 
 export const EXPORT_HEADERS = [
-  'ผล', 'คำอธิบาย', 'Location ที่นับ', 'พาเลท', 'Zone', 'ในระบบอยู่ที่', 'รหัสสินค้า', 'ชื่อสินค้า', 'LOT', 'รหัสติดตาม',
+  'ผล', 'คำอธิบาย', 'Location ที่นับ', 'พาเลท', 'Zone', 'ในระบบอยู่ที่', 'ลูกค้า', 'รหัสสินค้า', 'ชื่อสินค้า', 'LOT', 'รหัสติดตาม',
   'ในระบบ (กล่อง)', 'นับได้ (กล่อง)', 'ต่าง (กล่อง)', 'ในระบบ (กก.)', 'นับได้ (กก.)', 'ต่าง (กก.)',
   'กก. นับได้เป็นค่าประมาณ', 'หมายเหตุ', 'พบที่', 'ผู้นับ', 'เวลานับ',
 ];
-const EXPORT_WIDTHS = [26, 32, 16, 18, 14, 24, 14, 36, 14, 18, 12, 12, 12, 12, 12, 12, 30, 32, 16, 28, 18];
+const EXPORT_WIDTHS = [26, 32, 16, 18, 14, 24, 30, 14, 36, 14, 18, 12, 12, 12, 12, 12, 12, 30, 32, 16, 28, 18];
 const SUMMARY_HEADERS = ['ผล', 'คำอธิบาย', 'จำนวนรายการ', 'นับได้ (กล่อง)', 'นับได้ (กก.)'];
 
 function Badge({ label, color }) {
@@ -153,6 +155,7 @@ export function buildCountExportSheets(lines, zoneGroups = []) {
       'พาเลท': l.pallet_no != null ? palletLabel(l) : '',
       'Zone': zoneNamesForLocationText(zoneGroups, l.location_code) || '-',
       'ในระบบอยู่ที่': systemLocationText(l, lotLocations),
+      'ลูกค้า': l.customer_name ?? '',
       'รหัสสินค้า': l.customer_product_code ?? '-',
       'ชื่อสินค้า': l.product_name ?? '-',
       'LOT': l.lot_no ?? '-',
@@ -203,6 +206,8 @@ export function StockCountReviewPage() {
   const [varianceOnly, setVarianceOnly] = useState(true);
   // A result card picked as a filter (null = all / variances).
   const [outcomeFilter, setOutcomeFilter] = useState(null);
+  // '' = every customer; a customer id; or NO_CUSTOMER.
+  const [customerFilter, setCustomerFilter] = useState('');
   const [photos, setPhotos] = useState({});
   const [reviewNote, setReviewNote] = useState('');
   const [busy, setBusy] = useState(false);
@@ -260,6 +265,7 @@ export function StockCountReviewPage() {
     setSelected(session);
     setQuery('');
     setOutcomeFilter(null);
+    setCustomerFilter('');
     setSelectedIds(new Set());
     setSavedMessage('');
     setView('lines');
@@ -323,11 +329,19 @@ export function StockCountReviewPage() {
   }
 
   // A search looks through every line, not only the variances.
+  // Customer filter scopes the cards, the table and the export.
+  const customers = useMemo(() => countLineCustomers(lines), [lines]);
+  const scopedLines = useMemo(
+    () => (customerFilter ? lines.filter((l) => countLineCustomerKey(l) === customerFilter) : lines),
+    [lines, customerFilter],
+  );
+  const exportCustomerSlug = (customers.find((c) => c.key === customerFilter)?.name ?? '')
+    .replace(/[\\/:*?"<>|]/g, '').replace(/\s+/g, '-').slice(0, 40);
   const visibleLines = useMemo(() => {
-    if (query.trim()) return filterCountLines(lines, query);
-    if (outcomeFilter) return lines.filter((l) => locationCountOutcome(l) === outcomeFilter);
-    return varianceOnly ? lines.filter(isLocationCountVariance) : lines;
-  }, [lines, varianceOnly, query, outcomeFilter]);
+    if (query.trim()) return filterCountLines(scopedLines, query);
+    if (outcomeFilter) return scopedLines.filter((l) => locationCountOutcome(l) === outcomeFilter);
+    return varianceOnly ? scopedLines.filter(isLocationCountVariance) : scopedLines;
+  }, [scopedLines, varianceOnly, query, outcomeFilter]);
   const lotLocations = useMemo(() => systemLocationsByLot(lines), [lines]);
   const canBulkCorrect = selected?.status !== 'CANCELLED';
   const selectableVisible = useMemo(
@@ -350,28 +364,29 @@ export function StockCountReviewPage() {
   const summary = useMemo(() => {
     const byOutcome = {};
     const diffByOutcome = {};
-    lines.forEach((l) => {
+    scopedLines.forEach((l) => {
       const o = locationCountOutcome(l);
       byOutcome[o] = (byOutcome[o] ?? 0) + 1;
       const d = diffByOutcome[o] ?? { boxes: 0, weight: 0 };
       diffByOutcome[o] = { boxes: round2(d.boxes + diff(l.counted_boxes, l.expected_boxes)), weight: round2(d.weight + diff(l.counted_weight, l.expected_weight)) };
     });
     return {
-      locations: new Set(lines.filter((l) => l.location_id).map((l) => l.location_id)).size,
-      unlocatedLots: lines.filter((l) => !l.location_id).length,
+      locations: new Set(scopedLines.filter((l) => l.location_id).map((l) => l.location_id)).size,
+      unlocatedLots: scopedLines.filter((l) => !l.location_id).length,
       byOutcome,
       diffByOutcome,
       // Counted boxes with no weight typed in: they pull the kg total down.
-      estimatedWeight: lines.filter((l) => l.weight_estimated).length,
-      boxesWithoutWeight: lines.filter((l) => Number(l.counted_boxes ?? 0) > 0 && !(Number(l.counted_weight ?? 0) > 0)).length,
-      variances: lines.filter(isLocationCountVariance).length,
-      boxDiff: round2(lines.reduce((s, l) => s + diff(l.counted_boxes, l.expected_boxes), 0)),
-      weightDiff: round2(lines.reduce((s, l) => s + diff(l.counted_weight, l.expected_weight), 0)),
+      estimatedWeight: scopedLines.filter((l) => l.weight_estimated).length,
+      boxesWithoutWeight: scopedLines.filter((l) => Number(l.counted_boxes ?? 0) > 0 && !(Number(l.counted_weight ?? 0) > 0)).length,
+      variances: scopedLines.filter(isLocationCountVariance).length,
+      allVariances: lines.filter(isLocationCountVariance).length,
+      boxDiff: round2(scopedLines.reduce((s, l) => s + diff(l.counted_boxes, l.expected_boxes), 0)),
+      weightDiff: round2(scopedLines.reduce((s, l) => s + diff(l.counted_weight, l.expected_weight), 0)),
     };
-  }, [lines]);
+  }, [lines, scopedLines]);
 
   function handleExport() {
-    downloadExcelWorkbookMultiSheet(buildCountExportSheets(lines, zoneGroups), `stock-count-${selected.count_no}.xlsx`);
+    downloadExcelWorkbookMultiSheet(buildCountExportSheets(scopedLines, zoneGroups), `stock-count-${selected.count_no}${customerFilter ? `-${exportCustomerSlug}` : ''}.xlsx`);
   }
 
   return (
@@ -426,7 +441,7 @@ export function StockCountReviewPage() {
               )}
               {canAdjust && selected.status !== 'CANCELLED' && view !== 'adjust' && (
                 <button type="button" className="btn btn-primary btn-sm" onClick={() => setView('adjust')} data-testid="stock-count-open-adjust">
-                  <IconLabel icon={SlidersHorizontal} size={14} gap={6}>ปรับยอดตามผลนับ{summary.variances ? ` (${summary.variances})` : ''}</IconLabel>
+                  <IconLabel icon={SlidersHorizontal} size={14} gap={6}>ปรับยอดตามผลนับ{summary.allVariances ? ` (${summary.allVariances})` : ''}</IconLabel>
                 </button>
               )}
             </div>
@@ -467,6 +482,22 @@ export function StockCountReviewPage() {
           )}
 
           {view === 'lines' && (<>
+          {customers.length > 1 && (
+            <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap', marginBottom: 12 }}>
+              <label htmlFor="stock-count-customer" style={{ fontSize: 14, fontWeight: 600 }}>ลูกค้า</label>
+              <select id="stock-count-customer" className="form-control" value={customerFilter} data-testid="stock-count-customer-filter"
+                onChange={(e) => { setCustomerFilter(e.target.value); setSelectedIds(new Set()); }}
+                style={{ width: 'auto', minWidth: 260, maxWidth: '100%' }}>
+                <option value="">ทุกลูกค้า ({lines.length.toLocaleString()} รายการ)</option>
+                {customers.map((c) => <option key={c.key} value={c.key}>{c.name} ({c.count.toLocaleString()})</option>)}
+              </select>
+              {customerFilter && (
+                <span style={{ fontSize: 13, color: 'var(--tgd-muted-text)' }}>
+                  การ์ด ตาราง และ Excel ด้านล่างแสดงเฉพาะลูกค้านี้
+                </span>
+              )}
+            </div>
+          )}
           <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', marginBottom: 10 }}>
             {[
               ['Location ที่นับ', summary.locations],
@@ -528,7 +559,7 @@ export function StockCountReviewPage() {
                 เฉพาะที่ไม่ตรง
               </label>
             )}
-            <button type="button" className="btn btn-secondary btn-sm" onClick={handleExport} disabled={!lines.length}>Export Excel</button>
+            <button type="button" className="btn btn-secondary btn-sm" onClick={handleExport} disabled={!scopedLines.length}>Export Excel</button>
             <Link to="/inventory" className="btn btn-secondary btn-sm">ไปหน้ายอดคงเหลือ (แก้ Location/พาเลท)</Link>
           </div>
 

@@ -140,11 +140,32 @@ export async function listLocationCountLines(sessionId) {
   if (!sessionId) return { data: [], error: null };
   const { data, error } = await supabase
     .from('tgd_location_count_lines')
-    .select('*, deposit_line:tgd_customer_deposit_request_lines!tgd_location_count_lines_deposit_line_id_fkey(weight_per_box)')
+    .select('*, deposit_line:tgd_customer_deposit_request_lines!tgd_location_count_lines_deposit_line_id_fkey(weight_per_box), customer:tgd_customers!tgd_location_count_lines_customer_id_fkey(customer_name, name, customer_code)')
     .eq('session_id', sessionId)
     .order('location_code', { ascending: true })
     .order('pallet_no', { ascending: true, nullsFirst: false });
-  return { data: (data ?? []).map(withEstimatedCountWeight), error };
+  return { data: (data ?? []).map((row) => withCustomerName(withEstimatedCountWeight(row))), error };
+}
+
+function withCustomerName(row) {
+  const { customer, ...line } = row ?? {};
+  return { ...line, customer_name: customer ? (customer.customer_name ?? customer.name ?? customer.customer_code ?? null) : (line.customer_name ?? null) };
+}
+
+// Customer filter key for a count line: its customer id, or NO_CUSTOMER.
+export const NO_CUSTOMER = '__none__';
+export const countLineCustomerKey = (line) => line?.customer_id ?? NO_CUSTOMER;
+
+// [{ key, name, count }] most lines first; "no customer" last.
+export function countLineCustomers(lines) {
+  const map = new Map();
+  (lines ?? []).forEach((l) => {
+    const key = countLineCustomerKey(l);
+    const entry = map.get(key) ?? { key, name: key === NO_CUSTOMER ? 'ไม่ทราบลูกค้า (ไม่มีในระบบ)' : (l.customer_name ?? 'ลูกค้า'), count: 0 };
+    entry.count += 1;
+    map.set(key, entry);
+  });
+  return [...map.values()].sort((a, b) => (a.key === NO_CUSTOMER) - (b.key === NO_CUSTOMER) || b.count - a.count);
 }
 
 // Counters often type boxes only for a pallet found off its row. Fill the
