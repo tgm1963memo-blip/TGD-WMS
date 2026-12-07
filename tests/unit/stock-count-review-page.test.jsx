@@ -18,7 +18,7 @@ vi.mock('../../src/services/warehouseLayoutService.js', () => ({ getActiveLocati
 vi.mock('../../src/services/customerProductCatalogService.js', () => ({ listCustomerProducts: vi.fn().mockResolvedValue({ data: [] }) }));
 vi.mock('../../src/services/customerDocumentAttachmentService.js', () => ({ resolveCountPhotoUrls: mocks.photos }));
 vi.mock('../../src/utils/excelFileUtils.js', () => ({ downloadExcelRows: mocks.download, downloadExcelWorkbookMultiSheet: mocks.download }));
-import { StockCountReviewPage, buildCountExportSheets, shortPalletList } from '../../src/features/inventory/StockCountReviewPage.jsx';
+import { StockCountReviewPage, buildCountExportSheets, shortPalletList, customerFileSlug } from '../../src/features/inventory/StockCountReviewPage.jsx';
 
 const session = { id: 's1', count_no: 'CNT-20261007-0001', status: 'SUBMITTED', started_at: '2026-10-07T03:00:00Z', started_by_email: 'staff@x', locationCount: 1, lineCount: 2, varianceCount: 1 };
 const lines = [
@@ -122,6 +122,15 @@ describe('StockCountReviewPage', () => {
     expect(sheets[1].rows.map((r) => r['ลูกค้า'])).toEqual(['OVO']);
     expect(filename).toBe('stock-count-CNT-20261007-0001-OVO.xlsx');
     expect(sheets[1].headers).toHaveLength(sheets[1].columnWidths.length);
+  });
+
+  it('shortens the customer name for the export file name', () => {
+    expect(customerFileSlug('OVO Foodtech Co.,Ltd. (สำนักงานใหญ่)')).toBe('OVO-Foodtech');
+    expect(customerFileSlug('บริษัท ไทย - เยอรมัน มีท โปรดักท์ จำกัด (สำนักงานใหญ่)')).toBe('ไทย-เยอรมัน-มีท-โปรดักท์');
+    expect(customerFileSlug('ไม่ทราบลูกค้า (ไม่มีในระบบ)')).toBe('ไม่ทราบลูกค้า');
+    expect(customerFileSlug('ABC Company Limited')).toBe('ABC');
+    expect(customerFileSlug('บริษัท ซีพี ออลล์ จำกัด (มหาชน)')).toBe('ซีพี-ออลล์');
+    expect(customerFileSlug(null)).toBe('');
   });
 
   it('shortens a long list of system pallets', () => {
