@@ -494,6 +494,27 @@ button, .btn {
 }
 .stock-count-outcome-card:hover { background: color-mix(in srgb, var(--outcome-color) 6%, var(--tgd-surface)); }
 .stock-count-outcome-card:focus-visible { outline: 2px solid var(--outcome-color); outline-offset: 2px; }
+/* A suggested tracking code in the count correction sheet. */
+.stock-count-suggestion,
+.stock-count-suggestion:hover {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  height: auto;
+  white-space: normal;
+  text-align: left;
+  font-size: 13px;
+  font-weight: 400;
+  color: inherit;
+  padding: 8px 12px;
+  border: 1px solid var(--tgd-border);
+  border-radius: 8px;
+  background: var(--tgd-surface);
+  transition: background-color 150ms ease-out, border-color 150ms ease-out;
+}
+.stock-count-suggestion:hover { border-color: #7c3aed; background: color-mix(in srgb, #7c3aed 6%, var(--tgd-surface)); }
+.stock-count-suggestion:focus-visible { outline: 2px solid #7c3aed; outline-offset: 2px; }
 /* Fixed column widths + its own min-width: text wraps inside a column and
    the table scrolls sideways, so it opts out of the mobile nowrap rule. */
 .data-table.stock-count-line-table th,

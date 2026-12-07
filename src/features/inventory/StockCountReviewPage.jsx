@@ -14,6 +14,7 @@ import {
   LOCATION_COUNT_OUTCOME_LABELS,
   LOCATION_COUNT_STATUS_LABELS,
   canAdjustLocationCount,
+  canCorrectLocationCountLine,
   cleanLocationCountNote,
   locationCountOutcome,
   canReviewLocationCount,
@@ -27,6 +28,7 @@ import { getActiveLocations } from '../../services/warehouseLayoutService.js';
 import { StockCountInviteSheet } from '../handheld/StockCountInviteSheet.jsx';
 import { StockCountFullReport } from './StockCountFullReport.jsx';
 import { StockCountAdjustView } from './StockCountAdjustView.jsx';
+import { StockCountCorrectLineSheet } from './StockCountCorrectLineSheet.jsx';
 import { downloadExcelWorkbookMultiSheet } from '../../utils/excelFileUtils.js';
 import { formatFixed2, round2 } from '../../utils/numberFormat.js';
 import { buildPalletCode, parseLocationCode, sortSides } from '../../utils/locationCodeUtils.js';
@@ -207,6 +209,8 @@ export function StockCountReviewPage() {
   const [query, setQuery] = useState('');
   const [stockHits, setStockHits] = useState({ query: '', hits: [], loading: false });
   const [inviteOpen, setInviteOpen] = useState(false);
+  const [editing, setEditing] = useState(null);
+  const [savedMessage, setSavedMessage] = useState('');
   // 'lines' = what was counted; 'full' = whole warehouse incl. not counted / no location;
   // 'adjust' = fix pallets to the count.
   const [view, setView] = useState('lines');
@@ -270,6 +274,19 @@ export function StockCountReviewPage() {
   }
 
   // After an adjustment: status may now be REVIEWED; lines stay as counted.
+  // After a correction: reload the lines (the lot match and kg estimate
+  // come from the server), keep the filters as they are.
+  async function handleCorrected(result) {
+    const code = result?.line?.tracking_code ?? '';
+    setEditing(null);
+    setSavedMessage(result?.matched
+      ? `แก้ไขแล้ว: ${code} ตรงกับ lot ในระบบ${result.lot_on_this_location ? ' (lot นี้มีพาเลทที่ Location นี้อยู่แล้ว ตรวจรายการ "ไม่พบ" ของแถวนี้ด้วย)' : ''}`
+      : `แก้ไขแล้ว: ${code || 'ไม่มีรหัส'} ยังไม่ตรงกับ lot ในระบบ`);
+    const reloaded = await listLocationCountLines(selected.id);
+    if (reloaded.error) { setError(reloaded.error.message ?? 'โหลดผลการนับไม่สำเร็จ'); return; }
+    setLines(reloaded.data ?? []);
+  }
+
   async function refreshSelected() {
     if (!selected) return;
     const refreshed = await loadSessions();
@@ -384,6 +401,10 @@ export function StockCountReviewPage() {
             <StockCountInviteSheet session={selected} zones={rooms} defaultRoom={rooms[0] ?? ''} defaultSide=""
               sidesForRoom={sidesForRoom} onClose={() => setInviteOpen(false)} />
           )}
+          {editing && (
+            <StockCountCorrectLineSheet line={editing} onClose={() => setEditing(null)} onSaved={handleCorrected} />
+          )}
+          {savedMessage && <div className="banner banner-success" role="status" style={{ marginBottom: 12 }} data-testid="stock-count-correct-saved">{savedMessage}</div>}
 
           {view === 'adjust' && (
             <StockCountAdjustView session={selected} onBack={() => setView('lines')} onChanged={() => refreshSelected()} />
@@ -547,6 +568,16 @@ export function StockCountReviewPage() {
                           <div>{systemAt &&(note.startsWith('ในระบบอยู่ที่') || note === 'ในระบบยังไม่ระบุ Location') ? '' : note}</div>
                           {l.found_location_code && <div style={{ fontSize: 12 }}>พบที่ {l.found_location_code}</div>}
                           <div style={{ fontSize: 11, color: 'var(--tgd-muted-text)' }}>{countedByLabel(l)} · {formatDateTime(l.counted_at)}</div>
+                          {l.edited_at && (
+                            <div style={{ fontSize: 11, color: '#7c3aed' }} title={l.edit_reason ?? ''} data-testid={`stock-count-edited-${l.id}`}>
+                              แก้ไขแล้ว · {l.edited_by_email ?? ''} · {formatDateTime(l.edited_at)}
+                            </div>
+                          )}
+                          {canCorrectLocationCountLine(role, l) && selected.status !== 'CANCELLED' && (
+                            <button type="button" className="btn btn-secondary btn-sm" style={{ marginTop: 4 }} onClick={() => setEditing(l)} data-testid={`stock-count-correct-${l.id}`}>
+                              แก้ไข
+                            </button>
+                          )}
                         </td>
                       </tr>
                     );
