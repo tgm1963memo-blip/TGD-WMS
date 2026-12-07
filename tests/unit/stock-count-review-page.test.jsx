@@ -18,7 +18,7 @@ vi.mock('../../src/services/warehouseLayoutService.js', () => ({ getActiveLocati
 vi.mock('../../src/services/customerProductCatalogService.js', () => ({ listCustomerProducts: vi.fn().mockResolvedValue({ data: [] }) }));
 vi.mock('../../src/services/customerDocumentAttachmentService.js', () => ({ resolveCountPhotoUrls: mocks.photos }));
 vi.mock('../../src/utils/excelFileUtils.js', () => ({ downloadExcelRows: mocks.download, downloadExcelWorkbookMultiSheet: mocks.download }));
-import { StockCountReviewPage, buildCountExportSheets } from '../../src/features/inventory/StockCountReviewPage.jsx';
+import { StockCountReviewPage, buildCountExportSheets, shortPalletList } from '../../src/features/inventory/StockCountReviewPage.jsx';
 
 const session = { id: 's1', count_no: 'CNT-20261007-0001', status: 'SUBMITTED', started_at: '2026-10-07T03:00:00Z', started_by_email: 'staff@x', locationCount: 1, lineCount: 2, varianceCount: 1 };
 const lines = [
@@ -94,6 +94,11 @@ describe('StockCountReviewPage', () => {
     expect(sheets[0].rows.find((r) => r['ผล'] === 'ไม่มีในระบบ')['จำนวนรายการ']).toBe(1);
   });
 
+  it('shortens a long list of system pallets', () => {
+    expect(shortPalletList('A, B, C, D, E')).toBe('A, B, C และอีก 2 พาเลท');
+    expect(shortPalletList('A, B')).toBe('A, B');
+  });
+
   it('estimates a missing counted weight from the lot kg per box, and says so', async () => {
     const { withEstimatedCountWeight } = await vi.importActual('../../src/services/locationCountService.js');
     expect(withEstimatedCountWeight({ counted_boxes: 100, counted_weight: 0, deposit_line: { weight_per_box: 5.25 } }))
@@ -108,7 +113,7 @@ describe('StockCountReviewPage', () => {
     render(<MemoryRouter><StockCountReviewPage /></MemoryRouter>);
     fireEvent.click(await screen.findByRole('button', { name: 'ดูผล' }));
     await screen.findByText('Sausage');
-    expect(screen.getByText('(ประมาณ)')).toBeInTheDocument();
+    expect(screen.getByText('ประมาณ')).toHaveAttribute('title', 'ประมาณจาก 5 กก./กล่อง ของ lot');
     expect(screen.getByTestId('stock-count-stat-ต่างรวม (กก.)')).toHaveTextContent('1 รายการคิด กก. จาก กก./กล่อง ของ lot');
     const all = buildCountExportSheets([estimated])[1].rows[0];
     expect(all).toMatchObject({ 'นับได้ (กก.)': 500, 'กก. นับได้เป็นค่าประมาณ': 'ใช่ (100 กล่อง × 5 กก.)' });

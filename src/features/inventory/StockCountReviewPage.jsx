@@ -72,6 +72,12 @@ function diff(counted, expected) {
 
 const signed = (text, value) => (value > 0 ? `+${text}` : text);
 
+// "A, B, C, D, E" -> "A, B, C และอีก 2 พาเลท" (the cell's title keeps all).
+export function shortPalletList(text, keep = 3) {
+  const parts = String(text ?? '').split(', ');
+  return parts.length > keep ? `${parts.slice(0, keep).join(', ')} และอีก ${parts.length - keep} พาเลท` : text;
+}
+
 // The note under the kg total: what was estimated, what is still missing.
 function weightHint({ estimatedWeight, boxesWithoutWeight }) {
   const parts = [];
@@ -426,12 +432,13 @@ export function StockCountReviewPage() {
               const color = OUTCOME_COLORS[o];
               return (
                 <button key={o} type="button" aria-pressed={active} data-testid={`stock-count-outcome-${o}`}
+                  className="stock-count-outcome-card"
                   onClick={() => { setQuery(''); setOutcomeFilter(active ? null : o); }}
                   style={{
-                    textAlign: 'left', cursor: 'pointer', font: 'inherit', color: 'inherit',
-                    background: active ? `${color}14` : 'var(--tgd-surface)',
-                    border: `1px solid ${active ? color : 'var(--tgd-border)'}`, borderTop: `3px solid ${color}`,
-                    borderRadius: 10, padding: '10px 14px', transition: 'background-color 150ms, border-color 150ms',
+                    '--outcome-color': color,
+                    background: active ? `${color}14` : undefined,
+                    borderColor: active ? color : undefined,
+                    borderTopColor: color,
                   }}>
                   <div style={{ fontSize: 12, fontWeight: 700, color }}>{LOCATION_COUNT_OUTCOME_LABELS[o]}</div>
                   <div style={{ fontSize: 22, fontWeight: 700, fontVariantNumeric: 'tabular-nums' }}>{(summary.byOutcome[o] ?? 0).toLocaleString()}</div>
@@ -489,7 +496,7 @@ export function StockCountReviewPage() {
 
           {linesLoading ? <LoadingState /> : (
             <div className="table-wrapper">
-              <table className="data-table" style={{ fontSize: 13, tableLayout: 'fixed', width: '100%', minWidth: 1220 }} data-testid="stock-count-line-table">
+              <table className="data-table stock-count-line-table" style={{ fontSize: 13, tableLayout: 'fixed', width: '100%', minWidth: 1220 }} data-testid="stock-count-line-table">
                 <colgroup>
                   {LINE_COLUMNS.map(([key, width]) => <col key={key} style={width ? { width } : undefined} />)}
                 </colgroup>
@@ -527,13 +534,13 @@ export function StockCountReviewPage() {
                           <div style={{ fontSize: 12, fontFamily: 'monospace', color: 'var(--tgd-muted-text)' }}>{l.tracking_code ?? ''}</div>
                         </td>
                         <td style={NUM_CELL}>{Number(l.expected_boxes ?? 0).toLocaleString()}<div style={{ fontSize: 11, color: 'var(--tgd-muted-text)' }}>{formatFixed2(l.expected_weight ?? 0)} กก.</div></td>
-                        <td style={NUM_CELL}>{Number(l.counted_boxes ?? 0).toLocaleString()}<div style={{ fontSize: 11, color: 'var(--tgd-muted-text)' }}>{formatFixed2(l.counted_weight ?? 0)} กก.{l.weight_estimated && <span title={`ประมาณจาก ${l.weight_per_box} กก./กล่อง ของ lot`} style={{ color: '#b45309', fontWeight: 600 }}> (ประมาณ)</span>}</div></td>
+                        <td style={NUM_CELL}>{Number(l.counted_boxes ?? 0).toLocaleString()}<div style={{ fontSize: 11, color: 'var(--tgd-muted-text)' }}>{formatFixed2(l.counted_weight ?? 0)} กก.</div>{l.weight_estimated && <div title={`ประมาณจาก ${l.weight_per_box} กก./กล่อง ของ lot`} style={{ fontSize: 11, color: '#b45309', fontWeight: 600 }}>ประมาณ</div>}</td>
                         <td style={{ ...NUM_CELL, fontWeight: 700, color: boxDiff < 0 ? '#dc2626' : boxDiff > 0 ? '#2563eb' : undefined }}>
                           {boxDiff > 0 ? '+' : ''}{boxDiff.toLocaleString()}
                         </td>
                         <td>
                           <Badge label={LOCATION_COUNT_OUTCOME_LABELS[outcome] ?? l.result} color={OUTCOME_COLORS[outcome] ?? '#64748b'} />
-                          {systemAt && <div style={{ fontSize: 12, marginTop: 4 }}>ในระบบอยู่ที่ <span style={{ fontFamily: 'monospace', fontWeight: 700 }}>{systemAt}</span></div>}
+                          {systemAt && <div style={{ fontSize: 12, marginTop: 4 }}>ในระบบอยู่ที่ <span title={systemAt} style={{ fontFamily: systemAt === 'ยังไม่ระบุ Location' ? undefined : 'monospace', fontWeight: 700 }}>{shortPalletList(systemAt)}</span></div>}
                           {outcome === 'NOT_IN_SYSTEM' && <div style={{ fontSize: 12, marginTop: 4, color: 'var(--tgd-muted-text)' }}>ไม่พบรหัสนี้ในระบบ</div>}
                         </td>
                         <td style={{ overflowWrap: 'anywhere' }}>
