@@ -58,6 +58,13 @@ export async function recordGuestCountRow(token, guestKey, locationId, results, 
   return { data: data ?? null, error };
 }
 
+// Lots whose code equals the query or is one typo away (no customer or box figures).
+export async function suggestGuestCountTracking(token, guestKey, code) {
+  if (!supabase) return missingSupabaseClientResult();
+  const { data, error } = await supabase.rpc('tgd_guest_count_suggest', { p_token: token, p_guest_key: guestKey, p_code: code });
+  return { data: Array.isArray(data) ? data : [], error };
+}
+
 export async function searchGuestCountTracking(token, guestKey, query) {
   if (!supabase) return missingSupabaseClientResult();
   const { data, error } = await supabase.rpc('tgd_guest_count_search', { p_token: token, p_guest_key: guestKey, p_query: query });

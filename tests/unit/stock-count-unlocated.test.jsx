@@ -7,6 +7,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const mocks = vi.hoisted(() => ({
   open: vi.fn(), lines: vi.fn(), saves: vi.fn(), expected: vi.fn(), unlocated: vi.fn(), recordUnlocated: vi.fn(),
   locations: vi.fn(), search: vi.fn(), record: vi.fn(),
+  suggest: vi.fn().mockResolvedValue({ data: [{ deposit_line_id: 'dl9', tracking_code: 'XX261020016', exact: true, product_name: 'Smoked bacon short', lot_no: 'L1', received_boxes: 200 }], error: null }),
 }));
 vi.mock('../../src/features/handheld/HandheldContext.jsx', () => ({ useHandheldAuth: () => ({ activeProfile: { id: 'p1', email: 'staff@x' } }) }));
 vi.mock('../../src/services/locationCountService.js', async (importOriginal) => ({
@@ -19,6 +20,7 @@ vi.mock('../../src/services/locationCountService.js', async (importOriginal) => 
   recordUnlocatedCount: mocks.recordUnlocated,
   searchLocationCountTracking: mocks.search,
   recordLocationCountRow: mocks.record,
+  suggestLocationCountTracking: mocks.suggest,
 }));
 vi.mock('../../src/services/customerDocumentAttachmentService.js', () => ({ resolveCountPhotoUrls: vi.fn().mockResolvedValue({ data: {} }) }));
 vi.mock('../../src/services/customerProductCatalogService.js', () => ({ listCustomerProducts: vi.fn().mockResolvedValue({ data: [] }) }));
@@ -148,6 +150,7 @@ describe('finding a lot with no location', () => {
     expect(within(form).getByLabelText('กล่อง')).toHaveValue(100);
     expect(within(form).getByLabelText('หมายเหตุ')).toHaveValue('ในระบบยังไม่ระบุ Location');
 
+    expect(await within(form).findByTestId('stock-count-extra-match')).toHaveTextContent('Smoked bacon short');
     fireEvent.click(within(form).getByRole('button', { name: 'เพิ่ม' }));
     fireEvent.click(screen.getByTestId('stock-count-save-row'));
     await waitFor(() => expect(mocks.record).toHaveBeenCalledWith('s1', 'loc1', [

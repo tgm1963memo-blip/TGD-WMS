@@ -15,12 +15,15 @@ import {
   isLocationCountVariance,
   listLocationCountLines,
   listLocationCountRowSaves,
+  normalizeTrackingCode,
   parseRowSaveConflict,
   recordLocationCountRow,
   searchLocationCountTracking,
   setLocationCountStatus,
   startLocationCount,
+  suggestLocationCountTracking,
 } from '../../services/locationCountService.js';
+import { StockCountExtraForm } from './StockCountExtraForm.jsx';
 import { buildPalletCode, formatRowLabel, formatSideLabel, parseLocationCode, sortSides } from '../../utils/locationCodeUtils.js';
 import { formatFixed2 } from '../../utils/numberFormat.js';
 import { useOnlineStatus } from '../../hooks/useOnlineStatus.js';
@@ -193,7 +196,7 @@ export function buildCountResults(pallets, entries, extras) {
   });
   extras.forEach((x) => {
     results.push({
-      tracking_code: x.trackingCode || null,
+      tracking_code: normalizeTrackingCode(x.trackingCode) || null,
       product_name: x.productName || null,
       counted_boxes: Number(x.boxes || 0),
       counted_weight: Number(x.weight || 0),
@@ -352,6 +355,7 @@ export function StockCountWorkflow({ onBack }) {
     expected: (locationId) => getLocationCountExpected(locationId),
     record: (sessionId, locationId, results, expectedVersion) => recordLocationCountRow(sessionId, locationId, results, actorId, expectedVersion),
     search: (sessionId, query, { room = null, side = null } = {}) => searchLocationCountTracking(sessionId, query, { room, side }),
+    suggest: (code) => suggestLocationCountTracking(code),
   }), [actorId, actorEmail]);
   return <StockCountScreen api={api} onBack={onBack} />;
 }
@@ -601,7 +605,7 @@ export function StockCountScreen({ api, onBack }) {
   }
 
   function startExtra(fields = {}) {
-    setExtraForm({ trackingCode: '', productName: '', boxes: '', weight: '', note: '', ...fields });
+    setExtraForm({ trackingCode: '', productName: '', boxes: '', weight: '', note: '', codeConfirmed: false, ...fields, trackingCode: normalizeTrackingCode(fields.trackingCode) });
   }
 
   // The pallet is physically here but the system has it on another row.
@@ -828,24 +832,13 @@ export function StockCountScreen({ api, onBack }) {
           ))}
 
           {extraForm ? (
-            <div ref={extraFormRef} data-testid="stock-count-extra-form" style={{ background: C.surface, border: `2px solid ${C.border}`, borderRadius: 16, padding: 14, marginBottom: 16 }}>
-              <div style={{ fontWeight: 900, marginBottom: 10 }}>+ พาเลทที่ไม่อยู่ในระบบ</div>
-              <div style={{ display: 'grid', gap: 8 }}>
-                <input type="text" aria-label="รหัสติดตาม" placeholder="รหัสติดตาม (ถ้ามี)" value={extraForm.trackingCode} onChange={(e) => setExtraForm({ ...extraForm, trackingCode: e.target.value })} style={{ ...selectStyle, fontWeight: 600 }} />
-                <input type="text" aria-label="ชื่อสินค้า" placeholder="ชื่อสินค้า" value={extraForm.productName} onChange={(e) => setExtraForm({ ...extraForm, productName: e.target.value })} style={{ ...selectStyle, fontWeight: 600 }} />
-                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
-                  <input type="number" inputMode="numeric" min="0" aria-label="กล่อง" placeholder="กล่อง" value={extraForm.boxes} onChange={(e) => setExtraForm({ ...extraForm, boxes: e.target.value })} style={qtyInputStyle} />
-                  <input type="number" inputMode="decimal" min="0" aria-label="กก." placeholder="กก." value={extraForm.weight} onChange={(e) => setExtraForm({ ...extraForm, weight: e.target.value })} style={qtyInputStyle} />
-                </div>
-                <input type="text" aria-label="หมายเหตุ" placeholder="หมายเหตุ" value={extraForm.note} onChange={(e) => setExtraForm({ ...extraForm, note: e.target.value })} style={{ ...selectStyle, fontWeight: 600 }} />
-                <div style={{ display: 'flex', gap: 8 }}>
-                  <button type="button" onClick={() => setExtraForm(null)} style={{ flex: 1, minHeight: 48, borderRadius: 12, border: `1px solid ${C.border}`, background: C.surface, fontWeight: 800, cursor: 'pointer' }}>ยกเลิก</button>
-                  <button type="button" disabled={!(extraForm.trackingCode.trim() || extraForm.productName.trim()) || !(Number(extraForm.boxes) > 0 || Number(extraForm.weight) > 0)}
-                    onClick={() => { setExtras((prev) => [...prev, { ...extraForm, key: `x-${Date.now()}` }]); setExtraForm(null); setMessage(''); }}
-                    style={{ flex: 2, minHeight: 48, borderRadius: 12, border: 'none', background: C.primary, color: '#fff', fontWeight: 900, cursor: 'pointer' }}>เพิ่ม</button>
-                </div>
-              </div>
-            </div>
+            <StockCountExtraForm form={extraForm} onChange={setExtraForm} formRef={extraFormRef}
+              suggest={api.suggest} sessionLines={countedLines} pendingExtras={extras} locationId={currentLocation.id}
+              onCancel={() => setExtraForm(null)}
+              onAdd={() => {
+                setExtras((prev) => [...prev, { ...extraForm, trackingCode: normalizeTrackingCode(extraForm.trackingCode), key: `x-${Date.now()}` }]);
+                setExtraForm(null); setMessage('');
+              }} />
           ) : (
             <button type="button" onClick={() => startExtra()}
               style={{ width: '100%', minHeight: 48, borderRadius: 14, border: `1.5px solid ${C.border}`, background: C.surface, fontWeight: 800, color: C.textSec, cursor: 'pointer' }}>
