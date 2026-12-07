@@ -41,9 +41,9 @@ const STATUS_COLORS = { OPEN: '#2563eb', SUBMITTED: '#d97706', REVIEWED: '#05966
 export const EXPORT_HEADERS = [
   'ผล', 'คำอธิบาย', 'Location ที่นับ', 'พาเลท', 'Zone', 'ในระบบอยู่ที่', 'รหัสสินค้า', 'ชื่อสินค้า', 'LOT', 'รหัสติดตาม',
   'ในระบบ (กล่อง)', 'นับได้ (กล่อง)', 'ต่าง (กล่อง)', 'ในระบบ (กก.)', 'นับได้ (กก.)', 'ต่าง (กก.)',
-  'หมายเหตุ', 'พบที่', 'ผู้นับ', 'เวลานับ',
+  'กก. นับได้เป็นค่าประมาณ', 'หมายเหตุ', 'พบที่', 'ผู้นับ', 'เวลานับ',
 ];
-const EXPORT_WIDTHS = [26, 32, 16, 18, 14, 24, 14, 36, 14, 18, 12, 12, 12, 12, 12, 12, 32, 16, 28, 18];
+const EXPORT_WIDTHS = [26, 32, 16, 18, 14, 24, 14, 36, 14, 18, 12, 12, 12, 12, 12, 12, 30, 32, 16, 28, 18];
 const SUMMARY_HEADERS = ['ผล', 'คำอธิบาย', 'จำนวนรายการ', 'นับได้ (กล่อง)', 'นับได้ (กก.)'];
 
 function Badge({ label, color }) {
@@ -71,6 +71,14 @@ function diff(counted, expected) {
 }
 
 const signed = (text, value) => (value > 0 ? `+${text}` : text);
+
+// The note under the kg total: what was estimated, what is still missing.
+function weightHint({ estimatedWeight, boxesWithoutWeight }) {
+  const parts = [];
+  if (estimatedWeight) parts.push(`${estimatedWeight.toLocaleString()} รายการคิด กก. จาก กก./กล่อง ของ lot`);
+  if (boxesWithoutWeight) parts.push(`${boxesWithoutWeight.toLocaleString()} รายการไม่มี กก. และไม่รู้ lot`);
+  return parts.length ? parts.join(' · ') : 'รวมทุกผล (นับได้ − ในระบบ)';
+}
 
 // Column widths for the line table (fixed layout; the product name takes
 // what is left). Wider than a laptop screen = the wrapper scrolls.
@@ -146,6 +154,7 @@ export function buildCountExportSheets(lines, zoneGroups = []) {
       'ต่าง (กล่อง)': diff(l.counted_boxes, l.expected_boxes),
       'ในระบบ (กก.)': Number(l.expected_weight ?? 0),
       'นับได้ (กก.)': Number(l.counted_weight ?? 0),
+      'กก. นับได้เป็นค่าประมาณ': l.weight_estimated ? `ใช่ (${Number(l.counted_boxes ?? 0).toLocaleString()} กล่อง × ${l.weight_per_box} กก.)` : '',
       'ต่าง (กก.)': diff(l.counted_weight, l.expected_weight),
       'หมายเหตุ': cleanLocationCountNote(l.note),
       'พบที่': l.found_location_code ?? '',
@@ -296,6 +305,7 @@ export function StockCountReviewPage() {
       byOutcome,
       diffByOutcome,
       // Counted boxes with no weight typed in: they pull the kg total down.
+      estimatedWeight: lines.filter((l) => l.weight_estimated).length,
       boxesWithoutWeight: lines.filter((l) => Number(l.counted_boxes ?? 0) > 0 && !(Number(l.counted_weight ?? 0) > 0)).length,
       variances: lines.filter(isLocationCountVariance).length,
       boxDiff: round2(lines.reduce((s, l) => s + diff(l.counted_boxes, l.expected_boxes), 0)),
@@ -399,7 +409,7 @@ export function StockCountReviewPage() {
               ['lot ไม่ระบุ Location ที่นับ', summary.unlocatedLots],
               ['ต่างรวม (กล่อง)', summary.boxDiff.toLocaleString(), 'รวมทุกผล (นับได้ − ในระบบ)'],
               ['ต่างรวม (กก.)', formatFixed2(summary.weightDiff),
-                summary.boxesWithoutWeight ? `${summary.boxesWithoutWeight.toLocaleString()} รายการนับแต่กล่อง ไม่ได้กรอก กก. ยอดนี้จึงติดลบเกินจริง` : 'รวมทุกผล (นับได้ − ในระบบ)',
+                weightHint(summary),
                 Boolean(summary.boxesWithoutWeight)],
             ].map(([label, value, hint, warn]) => (
               <div key={label} data-testid={`stock-count-stat-${label}`} style={{ flex: '1 1 160px', background: 'var(--tgd-surface)', border: '1px solid var(--tgd-border)', borderRadius: 10, padding: '8px 14px' }}>
@@ -517,7 +527,7 @@ export function StockCountReviewPage() {
                           <div style={{ fontSize: 12, fontFamily: 'monospace', color: 'var(--tgd-muted-text)' }}>{l.tracking_code ?? ''}</div>
                         </td>
                         <td style={NUM_CELL}>{Number(l.expected_boxes ?? 0).toLocaleString()}<div style={{ fontSize: 11, color: 'var(--tgd-muted-text)' }}>{formatFixed2(l.expected_weight ?? 0)} กก.</div></td>
-                        <td style={NUM_CELL}>{Number(l.counted_boxes ?? 0).toLocaleString()}<div style={{ fontSize: 11, color: 'var(--tgd-muted-text)' }}>{formatFixed2(l.counted_weight ?? 0)} กก.</div></td>
+                        <td style={NUM_CELL}>{Number(l.counted_boxes ?? 0).toLocaleString()}<div style={{ fontSize: 11, color: 'var(--tgd-muted-text)' }}>{formatFixed2(l.counted_weight ?? 0)} กก.{l.weight_estimated && <span title={`ประมาณจาก ${l.weight_per_box} กก./กล่อง ของ lot`} style={{ color: '#b45309', fontWeight: 600 }}> (ประมาณ)</span>}</div></td>
                         <td style={{ ...NUM_CELL, fontWeight: 700, color: boxDiff < 0 ? '#dc2626' : boxDiff > 0 ? '#2563eb' : undefined }}>
                           {boxDiff > 0 ? '+' : ''}{boxDiff.toLocaleString()}
                         </td>

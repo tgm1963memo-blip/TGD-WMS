@@ -140,11 +140,24 @@ export async function listLocationCountLines(sessionId) {
   if (!sessionId) return { data: [], error: null };
   const { data, error } = await supabase
     .from('tgd_location_count_lines')
-    .select('*')
+    .select('*, deposit_line:tgd_customer_deposit_request_lines!tgd_location_count_lines_deposit_line_id_fkey(weight_per_box)')
     .eq('session_id', sessionId)
     .order('location_code', { ascending: true })
     .order('pallet_no', { ascending: true, nullsFirst: false });
-  return { data: data ?? [], error };
+  return { data: (data ?? []).map(withEstimatedCountWeight), error };
+}
+
+// Counters often type boxes only for a pallet found off its row. Fill the
+// weight from the lot's kg per box (boxes x weight_per_box) and flag it as
+// an estimate; what the counter saved is not changed.
+export function withEstimatedCountWeight(row) {
+  const { deposit_line: depositLine, ...line } = row ?? {};
+  const boxes = Number(line.counted_boxes ?? 0);
+  const perBox = Number(depositLine?.weight_per_box ?? 0);
+  if (boxes > 0 && !(Number(line.counted_weight ?? 0) > 0) && perBox > 0) {
+    return { ...line, counted_weight: Math.round(boxes * perBox * 100) / 100, weight_estimated: true, weight_per_box: perBox };
+  }
+  return line;
 }
 
 // Pallets whose tracking code contains the query (3+ characters), in a

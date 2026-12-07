@@ -78,7 +78,7 @@ describe('StockCountReviewPage', () => {
     expect(within(screen.getByTestId('stock-count-outcome-NOT_IN_SYSTEM')).getByText('1')).toBeInTheDocument();
     expect(screen.queryByText('ในระบบอยู่ที่ null')).not.toBeInTheDocument();
     // Extra pallets counted in boxes only: the kg total says it is skewed.
-    expect(screen.getByTestId('stock-count-stat-ต่างรวม (กก.)')).toHaveTextContent('3 รายการนับแต่กล่อง ไม่ได้กรอก กก.');
+    expect(screen.getByTestId('stock-count-stat-ต่างรวม (กก.)')).toHaveTextContent('3 รายการไม่มี กก. และไม่รู้ lot');
     expect(screen.getByTestId('stock-count-outcome-NOT_IN_SYSTEM')).toHaveTextContent('ต่าง +10 กล่อง · 0.00 กก.');
 
     fireEvent.click(screen.getByTestId('stock-count-outcome-NOT_IN_SYSTEM'));
@@ -92,6 +92,26 @@ describe('StockCountReviewPage', () => {
     expect(wrong.map((r) => [r['รหัสติดตาม'], r['ในระบบอยู่ที่']])).toEqual([['FR1', '31-L-14-03'], ['FR2', 'ยังไม่ระบุ Location']]);
     expect(sheets[3].rows.map((r) => r['รหัสติดตาม'])).toEqual(['ZZ9']);
     expect(sheets[0].rows.find((r) => r['ผล'] === 'ไม่มีในระบบ')['จำนวนรายการ']).toBe(1);
+  });
+
+  it('estimates a missing counted weight from the lot kg per box, and says so', async () => {
+    const { withEstimatedCountWeight } = await vi.importActual('../../src/services/locationCountService.js');
+    expect(withEstimatedCountWeight({ counted_boxes: 100, counted_weight: 0, deposit_line: { weight_per_box: 5.25 } }))
+      .toEqual({ counted_boxes: 100, counted_weight: 525, weight_estimated: true, weight_per_box: 5.25 });
+    // Typed weight, no lot, or no kg per box: left as counted.
+    expect(withEstimatedCountWeight({ counted_boxes: 100, counted_weight: 480, deposit_line: { weight_per_box: 5 } })).toEqual({ counted_boxes: 100, counted_weight: 480 });
+    expect(withEstimatedCountWeight({ counted_boxes: 10, counted_weight: 0, deposit_line: null })).toEqual({ counted_boxes: 10, counted_weight: 0 });
+    expect(withEstimatedCountWeight({ counted_boxes: 10, counted_weight: 0, deposit_line: { weight_per_box: null } })).toEqual({ counted_boxes: 10, counted_weight: 0 });
+
+    const estimated = { id: 'e1', location_id: 'locB', location_code: '31-L-15', deposit_line_id: 'l9', product_name: 'Sausage', tracking_code: 'FR1', expected_boxes: 0, counted_boxes: 100, counted_weight: 500, weight_estimated: true, weight_per_box: 5, result: 'UNEXPECTED' };
+    mocks.lines.mockResolvedValue({ data: [estimated], error: null });
+    render(<MemoryRouter><StockCountReviewPage /></MemoryRouter>);
+    fireEvent.click(await screen.findByRole('button', { name: 'ดูผล' }));
+    await screen.findByText('Sausage');
+    expect(screen.getByText('(ประมาณ)')).toBeInTheDocument();
+    expect(screen.getByTestId('stock-count-stat-ต่างรวม (กก.)')).toHaveTextContent('1 รายการคิด กก. จาก กก./กล่อง ของ lot');
+    const all = buildCountExportSheets([estimated])[1].rows[0];
+    expect(all).toMatchObject({ 'นับได้ (กก.)': 500, 'กก. นับได้เป็นค่าประมาณ': 'ใช่ (100 กล่อง × 5 กก.)' });
   });
 
   it('searches every counted line by tracking code, even with variances-only on', async () => {
