@@ -27,7 +27,7 @@ const fmt = (v) => n(v).toLocaleString();
 
 // Result as the counter saw it.
 export function adjustResultLabel(item) {
-  if (item.result === 'UNEXPECTED') return item.deposit_line_id ? 'พบที่แถว' : 'ไม่อยู่ในระบบ';
+  if (item.result === 'UNEXPECTED') return item.deposit_line_id ? 'มีในระบบ · Location ไม่ตรง' : 'ไม่มีในระบบ';
   if (item.action === 'MOVE') return 'อยู่ผิดแถว';
   const d = n(item.counted_boxes) - n(item.expected_boxes);
   if (item.result === 'SHORT' || item.result === 'OVER') return `${RESULT_TEXT[item.result]} ${d > 0 ? '+' : '−'}${fmt(Math.abs(d))}`;

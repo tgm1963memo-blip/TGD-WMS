@@ -9,9 +9,13 @@ import { useUserRole } from '../auth/UserRoleProvider.jsx';
 import { listCustomerProducts } from '../../services/customerProductCatalogService.js';
 import { resolveCountPhotoUrls } from '../../services/customerDocumentAttachmentService.js';
 import {
-  LOCATION_COUNT_RESULT_LABELS,
+  LOCATION_COUNT_OUTCOMES,
+  LOCATION_COUNT_OUTCOME_HINTS,
+  LOCATION_COUNT_OUTCOME_LABELS,
   LOCATION_COUNT_STATUS_LABELS,
   canAdjustLocationCount,
+  cleanLocationCountNote,
+  locationCountOutcome,
   canReviewLocationCount,
   isLocationCountVariance,
   listLocationCountLines,
@@ -23,22 +27,24 @@ import { getActiveLocations } from '../../services/warehouseLayoutService.js';
 import { StockCountInviteSheet } from '../handheld/StockCountInviteSheet.jsx';
 import { StockCountFullReport } from './StockCountFullReport.jsx';
 import { StockCountAdjustView } from './StockCountAdjustView.jsx';
-import { downloadExcelRows } from '../../utils/excelFileUtils.js';
+import { downloadExcelWorkbookMultiSheet } from '../../utils/excelFileUtils.js';
 import { formatFixed2, round2 } from '../../utils/numberFormat.js';
 import { buildPalletCode, parseLocationCode, sortSides } from '../../utils/locationCodeUtils.js';
 import { useAllLocationGroups } from '../../components/location/ZonePicker.jsx';
 import { zoneNamesForLocationText } from '../../utils/locationGroupUtils.js';
 
-const RESULT_COLORS = {
-  MATCH: '#059669', SHORT: '#d97706', OVER: '#2563eb', MISSING: '#dc2626', UNEXPECTED: '#7c3aed',
+const OUTCOME_COLORS = {
+  MATCH: '#059669', SHORT: '#d97706', OVER: '#2563eb', MISSING: '#dc2626', WRONG_LOCATION: '#7c3aed', NOT_IN_SYSTEM: '#475569',
 };
 const STATUS_COLORS = { OPEN: '#2563eb', SUBMITTED: '#d97706', REVIEWED: '#059669', CANCELLED: '#94a3b8' };
 
-const EXPORT_HEADERS = [
-  'Location', 'พาเลท', 'Zone', 'รหัสสินค้า', 'ชื่อสินค้า', 'LOT', 'รหัสติดตาม',
+export const EXPORT_HEADERS = [
+  'ผล', 'คำอธิบาย', 'Location ที่นับ', 'พาเลท', 'Zone', 'ในระบบอยู่ที่', 'รหัสสินค้า', 'ชื่อสินค้า', 'LOT', 'รหัสติดตาม',
   'ในระบบ (กล่อง)', 'นับได้ (กล่อง)', 'ต่าง (กล่อง)', 'ในระบบ (กก.)', 'นับได้ (กก.)', 'ต่าง (กก.)',
-  'ผล', 'หมายเหตุ', 'พบที่', 'ผู้นับ', 'เวลานับ',
+  'กก. นับได้เป็นค่าประมาณ', 'หมายเหตุ', 'พบที่', 'ผู้นับ', 'เวลานับ',
 ];
+const EXPORT_WIDTHS = [26, 32, 16, 18, 14, 24, 14, 36, 14, 18, 12, 12, 12, 12, 12, 12, 30, 32, 16, 28, 18];
+const SUMMARY_HEADERS = ['ผล', 'คำอธิบาย', 'จำนวนรายการ', 'นับได้ (กล่อง)', 'นับได้ (กก.)'];
 
 function Badge({ label, color }) {
   return (
@@ -64,6 +70,24 @@ function diff(counted, expected) {
   return round2(Number(counted ?? 0) - Number(expected ?? 0));
 }
 
+const signed = (text, value) => (value > 0 ? `+${text}` : text);
+
+// The note under the kg total: what was estimated, what is still missing.
+function weightHint({ estimatedWeight, boxesWithoutWeight }) {
+  const parts = [];
+  if (estimatedWeight) parts.push(`${estimatedWeight.toLocaleString()} รายการคิด กก. จาก กก./กล่อง ของ lot`);
+  if (boxesWithoutWeight) parts.push(`${boxesWithoutWeight.toLocaleString()} รายการไม่มี กก. และไม่รู้ lot`);
+  return parts.length ? parts.join(' · ') : 'รวมทุกผล (นับได้ − ในระบบ)';
+}
+
+// Column widths for the line table (fixed layout; the product name takes
+// what is left). Wider than a laptop screen = the wrapper scrolls.
+const LINE_COLUMNS = [
+  ['photo', 72], ['location', 112], ['zone', 80], ['product', null], ['lot', 128],
+  ['expected', 92], ['counted', 92], ['diff', 64], ['result', 212], ['note', 240],
+];
+const NUM_CELL = { textAlign: 'right', whiteSpace: 'nowrap', fontVariantNumeric: 'tabular-nums' };
+
 // A helper who joined through an invite link has a name but no login.
 export function countedByLabel(line) {
   if (line?.counted_by_guest_id || (!line?.counted_by_email && line?.counted_by_name)) return `${line.counted_by_name ?? 'ผู้ช่วย'} (ผู้ช่วย)`;
@@ -82,6 +106,81 @@ export function filterCountLines(lines, query) {
     .some((v) => String(v ?? '').toUpperCase().includes(q)));
 }
 
+// Where the system records each lot, from the session's own lines: the
+// pallets it expected stock on (deposit_line_id -> ['31-L-14-03', ...]).
+export function systemLocationsByLot(lines) {
+  const map = new Map();
+  lines.forEach((l) => {
+    if (!l.deposit_line_id || !l.allocation_id || !l.location_code) return;
+    if (!(Number(l.expected_boxes ?? 0) > 0 || Number(l.expected_weight ?? 0) > 0)) return;
+    const label = palletLabel(l);
+    const list = map.get(l.deposit_line_id) ?? [];
+    if (!list.includes(label)) list.push(label);
+    map.set(l.deposit_line_id, list);
+  });
+  return map;
+}
+
+// The system location shown for a "wrong location" line; '' for others.
+export function systemLocationText(line, lotLocations) {
+  if (locationCountOutcome(line) !== 'WRONG_LOCATION') return '';
+  const known = lotLocations.get(line.deposit_line_id);
+  if (known?.length) return known.join(', ');
+  const note = cleanLocationCountNote(line.note);
+  if (note.startsWith('ในระบบอยู่ที่ ')) return note.slice('ในระบบอยู่ที่ '.length);
+  if (note === 'ในระบบยังไม่ระบุ Location') return 'ยังไม่ระบุ Location';
+  return '';
+}
+
+// One workbook: a summary tab, every line, then the two "not on this row"
+// cases on their own tabs so nobody mixes them up.
+export function buildCountExportSheets(lines, zoneGroups = []) {
+  const lotLocations = systemLocationsByLot(lines);
+  const toRow = (l) => {
+    const outcome = locationCountOutcome(l);
+    return {
+      'ผล': LOCATION_COUNT_OUTCOME_LABELS[outcome] ?? l.result,
+      'คำอธิบาย': LOCATION_COUNT_OUTCOME_HINTS[outcome] ?? '',
+      'Location ที่นับ': l.location_code ?? (l.location_id ? '-' : 'ยังไม่ระบุ Location'),
+      'พาเลท': l.pallet_no != null ? palletLabel(l) : '',
+      'Zone': zoneNamesForLocationText(zoneGroups, l.location_code) || '-',
+      'ในระบบอยู่ที่': systemLocationText(l, lotLocations),
+      'รหัสสินค้า': l.customer_product_code ?? '-',
+      'ชื่อสินค้า': l.product_name ?? '-',
+      'LOT': l.lot_no ?? '-',
+      'รหัสติดตาม': l.tracking_code ?? '-',
+      'ในระบบ (กล่อง)': Number(l.expected_boxes ?? 0),
+      'นับได้ (กล่อง)': Number(l.counted_boxes ?? 0),
+      'ต่าง (กล่อง)': diff(l.counted_boxes, l.expected_boxes),
+      'ในระบบ (กก.)': Number(l.expected_weight ?? 0),
+      'นับได้ (กก.)': Number(l.counted_weight ?? 0),
+      'กก. นับได้เป็นค่าประมาณ': l.weight_estimated ? `ใช่ (${Number(l.counted_boxes ?? 0).toLocaleString()} กล่อง × ${l.weight_per_box} กก.)` : '',
+      'ต่าง (กก.)': diff(l.counted_weight, l.expected_weight),
+      'หมายเหตุ': cleanLocationCountNote(l.note),
+      'พบที่': l.found_location_code ?? '',
+      'ผู้นับ': countedByLabel(l),
+      'เวลานับ': formatDateTime(l.counted_at),
+    };
+  };
+  const ofOutcome = (o) => lines.filter((l) => locationCountOutcome(l) === o);
+  const summaryRows = LOCATION_COUNT_OUTCOMES.map((o) => {
+    const list = ofOutcome(o);
+    return {
+      'ผล': LOCATION_COUNT_OUTCOME_LABELS[o],
+      'คำอธิบาย': LOCATION_COUNT_OUTCOME_HINTS[o],
+      'จำนวนรายการ': list.length,
+      'นับได้ (กล่อง)': round2(list.reduce((s, l) => s + Number(l.counted_boxes ?? 0), 0)),
+      'นับได้ (กก.)': round2(list.reduce((s, l) => s + Number(l.counted_weight ?? 0), 0)),
+    };
+  });
+  return [
+    { name: 'สรุป', rows: summaryRows, headers: SUMMARY_HEADERS, columnWidths: [26, 36, 14, 14, 14] },
+    { name: 'ผลการนับทั้งหมด', rows: lines.map(toRow), headers: EXPORT_HEADERS, columnWidths: EXPORT_WIDTHS },
+    { name: 'มีในระบบ-Location ไม่ตรง', rows: ofOutcome('WRONG_LOCATION').map(toRow), headers: EXPORT_HEADERS, columnWidths: EXPORT_WIDTHS },
+    { name: 'ไม่มีในระบบ', rows: ofOutcome('NOT_IN_SYSTEM').map(toRow), headers: EXPORT_HEADERS, columnWidths: EXPORT_WIDTHS },
+  ];
+}
+
 export function StockCountReviewPage() {
   const { role } = useUserRole();
   const canReview = canReviewLocationCount(role);
@@ -94,6 +193,8 @@ export function StockCountReviewPage() {
   const [lines, setLines] = useState([]);
   const [linesLoading, setLinesLoading] = useState(false);
   const [varianceOnly, setVarianceOnly] = useState(true);
+  // A result card picked as a filter (null = all / variances).
+  const [outcomeFilter, setOutcomeFilter] = useState(null);
   const [photos, setPhotos] = useState({});
   const [reviewNote, setReviewNote] = useState('');
   const [busy, setBusy] = useState(false);
@@ -145,6 +246,7 @@ export function StockCountReviewPage() {
   async function openSession(session) {
     setSelected(session);
     setQuery('');
+    setOutcomeFilter(null);
     setView('lines');
     setLines([]); setPhotos({}); setReviewNote(session.review_note ?? ''); setError('');
     setLinesLoading(true);
@@ -182,17 +284,29 @@ export function StockCountReviewPage() {
   }
 
   // A search looks through every line, not only the variances.
-  const visibleLines = useMemo(
-    () => (query.trim() ? filterCountLines(lines, query) : varianceOnly ? lines.filter(isLocationCountVariance) : lines),
-    [lines, varianceOnly, query],
-  );
+  const visibleLines = useMemo(() => {
+    if (query.trim()) return filterCountLines(lines, query);
+    if (outcomeFilter) return lines.filter((l) => locationCountOutcome(l) === outcomeFilter);
+    return varianceOnly ? lines.filter(isLocationCountVariance) : lines;
+  }, [lines, varianceOnly, query, outcomeFilter]);
+  const lotLocations = useMemo(() => systemLocationsByLot(lines), [lines]);
   const summary = useMemo(() => {
-    const byResult = {};
-    lines.forEach((l) => { byResult[l.result] = (byResult[l.result] ?? 0) + 1; });
+    const byOutcome = {};
+    const diffByOutcome = {};
+    lines.forEach((l) => {
+      const o = locationCountOutcome(l);
+      byOutcome[o] = (byOutcome[o] ?? 0) + 1;
+      const d = diffByOutcome[o] ?? { boxes: 0, weight: 0 };
+      diffByOutcome[o] = { boxes: round2(d.boxes + diff(l.counted_boxes, l.expected_boxes)), weight: round2(d.weight + diff(l.counted_weight, l.expected_weight)) };
+    });
     return {
       locations: new Set(lines.filter((l) => l.location_id).map((l) => l.location_id)).size,
       unlocatedLots: lines.filter((l) => !l.location_id).length,
-      byResult,
+      byOutcome,
+      diffByOutcome,
+      // Counted boxes with no weight typed in: they pull the kg total down.
+      estimatedWeight: lines.filter((l) => l.weight_estimated).length,
+      boxesWithoutWeight: lines.filter((l) => Number(l.counted_boxes ?? 0) > 0 && !(Number(l.counted_weight ?? 0) > 0)).length,
       variances: lines.filter(isLocationCountVariance).length,
       boxDiff: round2(lines.reduce((s, l) => s + diff(l.counted_boxes, l.expected_boxes), 0)),
       weightDiff: round2(lines.reduce((s, l) => s + diff(l.counted_weight, l.expected_weight), 0)),
@@ -200,27 +314,7 @@ export function StockCountReviewPage() {
   }, [lines]);
 
   function handleExport() {
-    const rows = lines.map((l) => ({
-      'Location': l.location_code ?? (l.location_id ? '-' : 'ยังไม่ระบุ Location'),
-      'พาเลท': l.pallet_no != null ? palletLabel(l) : '',
-      'Zone': zoneNamesForLocationText(zoneGroups, l.location_code) || '-',
-      'รหัสสินค้า': l.customer_product_code ?? '-',
-      'ชื่อสินค้า': l.product_name ?? '-',
-      'LOT': l.lot_no ?? '-',
-      'รหัสติดตาม': l.tracking_code ?? '-',
-      'ในระบบ (กล่อง)': Number(l.expected_boxes ?? 0),
-      'นับได้ (กล่อง)': Number(l.counted_boxes ?? 0),
-      'ต่าง (กล่อง)': diff(l.counted_boxes, l.expected_boxes),
-      'ในระบบ (กก.)': Number(l.expected_weight ?? 0),
-      'นับได้ (กก.)': Number(l.counted_weight ?? 0),
-      'ต่าง (กก.)': diff(l.counted_weight, l.expected_weight),
-      'ผล': LOCATION_COUNT_RESULT_LABELS[l.result] ?? l.result,
-      'หมายเหตุ': l.note ?? '',
-      'พบที่': l.found_location_code ?? '',
-      'ผู้นับ': countedByLabel(l),
-      'เวลานับ': formatDateTime(l.counted_at),
-    }));
-    downloadExcelRows(rows, EXPORT_HEADERS, `stock-count-${selected.count_no}.xlsx`, 'ผลการนับ');
+    downloadExcelWorkbookMultiSheet(buildCountExportSheets(lines, zoneGroups), `stock-count-${selected.count_no}.xlsx`);
   }
 
   return (
@@ -309,19 +403,47 @@ export function StockCountReviewPage() {
           )}
 
           {view === 'lines' && (<>
-          <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', marginBottom: 16 }}>
+          <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', marginBottom: 10 }}>
             {[
               ['Location ที่นับ', summary.locations],
               ['lot ไม่ระบุ Location ที่นับ', summary.unlocatedLots],
-              ...Object.keys(LOCATION_COUNT_RESULT_LABELS).map((k) => [LOCATION_COUNT_RESULT_LABELS[k], summary.byResult[k] ?? 0, RESULT_COLORS[k]]),
-              ['ต่างรวม (กล่อง)', summary.boxDiff.toLocaleString()],
-              ['ต่างรวม (กก.)', formatFixed2(summary.weightDiff)],
-            ].map(([label, value, color]) => (
-              <div key={label} style={{ flex: '1 1 120px', background: 'var(--tgd-surface)', border: '1px solid var(--tgd-border)', borderTop: color ? `3px solid ${color}` : undefined, borderRadius: 10, padding: '10px 14px' }}>
+              ['ต่างรวม (กล่อง)', summary.boxDiff.toLocaleString(), 'รวมทุกผล (นับได้ − ในระบบ)'],
+              ['ต่างรวม (กก.)', formatFixed2(summary.weightDiff),
+                weightHint(summary),
+                Boolean(summary.boxesWithoutWeight)],
+            ].map(([label, value, hint, warn]) => (
+              <div key={label} data-testid={`stock-count-stat-${label}`} style={{ flex: '1 1 160px', background: 'var(--tgd-surface)', border: '1px solid var(--tgd-border)', borderRadius: 10, padding: '8px 14px' }}>
                 <div style={{ fontSize: 11, color: 'var(--tgd-muted-text)' }}>{label}</div>
-                <div style={{ fontSize: 20, fontWeight: 700 }}>{value}</div>
+                <div style={{ fontSize: 18, fontWeight: 700, fontVariantNumeric: 'tabular-nums' }}>{value}</div>
+                {hint && <div style={{ fontSize: 11, lineHeight: 1.4, color: warn ? '#b45309' : 'var(--tgd-muted-text)', fontWeight: warn ? 600 : 400 }}>{hint}</div>}
               </div>
             ))}
+          </div>
+          <div role="group" aria-label="กรองตามผลการนับ" data-testid="stock-count-outcome-cards"
+            style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: 10, marginBottom: 16 }}>
+            {LOCATION_COUNT_OUTCOMES.map((o) => {
+              const active = outcomeFilter === o;
+              const color = OUTCOME_COLORS[o];
+              return (
+                <button key={o} type="button" aria-pressed={active} data-testid={`stock-count-outcome-${o}`}
+                  onClick={() => { setQuery(''); setOutcomeFilter(active ? null : o); }}
+                  style={{
+                    textAlign: 'left', cursor: 'pointer', font: 'inherit', color: 'inherit',
+                    background: active ? `${color}14` : 'var(--tgd-surface)',
+                    border: `1px solid ${active ? color : 'var(--tgd-border)'}`, borderTop: `3px solid ${color}`,
+                    borderRadius: 10, padding: '10px 14px', transition: 'background-color 150ms, border-color 150ms',
+                  }}>
+                  <div style={{ fontSize: 12, fontWeight: 700, color }}>{LOCATION_COUNT_OUTCOME_LABELS[o]}</div>
+                  <div style={{ fontSize: 22, fontWeight: 700, fontVariantNumeric: 'tabular-nums' }}>{(summary.byOutcome[o] ?? 0).toLocaleString()}</div>
+                  <div style={{ fontSize: 11, color: 'var(--tgd-muted-text)', lineHeight: 1.4 }}>{LOCATION_COUNT_OUTCOME_HINTS[o]}</div>
+                  {o !== 'MATCH' && summary.byOutcome[o] ? (
+                    <div style={{ fontSize: 11, marginTop: 4, fontVariantNumeric: 'tabular-nums' }}>
+                      ต่าง {signed(summary.diffByOutcome[o].boxes.toLocaleString(), summary.diffByOutcome[o].boxes)} กล่อง · {signed(formatFixed2(summary.diffByOutcome[o].weight), summary.diffByOutcome[o].weight)} กก.
+                    </div>
+                  ) : null}
+                </button>
+              );
+            })}
           </div>
 
           <div style={{ display: 'flex', gap: 12, alignItems: 'center', flexWrap: 'wrap', marginBottom: 12 }}>
@@ -331,10 +453,16 @@ export function StockCountReviewPage() {
                 aria-label="ค้นหารหัสติดตาม" placeholder="ค้นหารหัสติดตาม / เลขท้าย / สินค้า / LOT / Location"
                 style={{ flex: 1, minWidth: 0, border: 'none', outline: 'none', background: 'transparent', padding: '8px 0', fontSize: 14 }} />
             </label>
-            <label style={{ display: 'flex', gap: 6, alignItems: 'center', fontSize: 14, opacity: query.trim() ? 0.5 : 1 }} title={query.trim() ? 'ขณะค้นหา แสดงทุกผลที่ตรงกับคำค้น' : undefined}>
-              <input type="checkbox" checked={varianceOnly} disabled={Boolean(query.trim())} onChange={(e) => setVarianceOnly(e.target.checked)} data-testid="stock-count-variance-only" />
-              เฉพาะที่ไม่ตรง
-            </label>
+            {outcomeFilter && !query.trim() ? (
+              <button type="button" className="btn btn-secondary btn-sm" onClick={() => setOutcomeFilter(null)} data-testid="stock-count-outcome-clear">
+                แสดงเฉพาะ: {LOCATION_COUNT_OUTCOME_LABELS[outcomeFilter]} ✕
+              </button>
+            ) : (
+              <label style={{ display: 'flex', gap: 6, alignItems: 'center', fontSize: 14, opacity: query.trim() ? 0.5 : 1 }} title={query.trim() ? 'ขณะค้นหา แสดงทุกผลที่ตรงกับคำค้น' : undefined}>
+                <input type="checkbox" checked={varianceOnly} disabled={Boolean(query.trim())} onChange={(e) => setVarianceOnly(e.target.checked)} data-testid="stock-count-variance-only" />
+                เฉพาะที่ไม่ตรง
+              </label>
+            )}
             <button type="button" className="btn btn-secondary btn-sm" onClick={handleExport} disabled={!lines.length}>Export Excel</button>
             <Link to="/inventory" className="btn btn-secondary btn-sm">ไปหน้ายอดคงเหลือ (แก้ Location/พาเลท)</Link>
           </div>
@@ -361,11 +489,14 @@ export function StockCountReviewPage() {
 
           {linesLoading ? <LoadingState /> : (
             <div className="table-wrapper">
-              <table className="data-table" style={{ fontSize: 13 }} data-testid="stock-count-line-table">
+              <table className="data-table" style={{ fontSize: 13, tableLayout: 'fixed', width: '100%', minWidth: 1220 }} data-testid="stock-count-line-table">
+                <colgroup>
+                  {LINE_COLUMNS.map(([key, width]) => <col key={key} style={width ? { width } : undefined} />)}
+                </colgroup>
                 <thead>
                   <tr>
                     <th>รูป</th><th>Location / พาเลท</th><th>Zone</th><th>สินค้า</th><th>LOT / รหัสติดตาม</th>
-                    <th style={{ textAlign: 'right' }}>ในระบบ</th><th style={{ textAlign: 'right' }}>นับได้</th><th style={{ textAlign: 'right' }}>ต่าง</th>
+                    <th style={NUM_CELL}>ในระบบ</th><th style={NUM_CELL}>นับได้</th><th style={NUM_CELL}>ต่าง</th>
                     <th>ผล</th><th>หมายเหตุ / ผู้นับ</th>
                   </tr>
                 </thead>
@@ -373,40 +504,47 @@ export function StockCountReviewPage() {
                   {visibleLines.length ? visibleLines.map((l) => {
                     const photo = l.deposit_line_id ? photos[l.deposit_line_id] : null;
                     const boxDiff = diff(l.counted_boxes, l.expected_boxes);
+                    const outcome = locationCountOutcome(l);
+                    const systemAt = systemLocationText(l, lotLocations);
+                    const note = cleanLocationCountNote(l.note);
                     return (
                       <tr key={l.id}>
-                        <td style={{ width: 64 }}>
+                        <td>
                           {photo ? (
                             <a href={photo.url} target="_blank" rel="noopener noreferrer">
                               <img src={photo.url} alt="" style={{ width: 56, height: 56, objectFit: 'cover', borderRadius: 6, display: 'block' }} />
                             </a>
                           ) : <span style={{ color: 'var(--tgd-muted-text)', fontSize: 11 }}>ไม่มีรูป</span>}
                         </td>
-                        <td style={{ fontFamily: 'monospace', fontWeight: 700 }}>{palletLabel(l)}</td>
+                        <td style={{ fontFamily: 'monospace', fontWeight: 700, overflowWrap: 'anywhere' }}>{palletLabel(l)}</td>
                         <td style={{ overflowWrap: 'anywhere' }}>{zoneNamesForLocationText(zoneGroups, l.location_code) || '-'}</td>
-                        <td>
+                        <td style={{ overflowWrap: 'anywhere' }}>
                           <div style={{ fontWeight: 600 }}>{l.product_name ?? '-'}</div>
                           <div style={{ fontSize: 12, color: 'var(--tgd-muted-text)' }}>{l.customer_product_code ?? ''}</div>
                         </td>
-                        <td>
+                        <td style={{ overflowWrap: 'anywhere' }}>
                           <div>{l.lot_no ?? '-'}</div>
                           <div style={{ fontSize: 12, fontFamily: 'monospace', color: 'var(--tgd-muted-text)' }}>{l.tracking_code ?? ''}</div>
                         </td>
-                        <td style={{ textAlign: 'right' }}>{Number(l.expected_boxes ?? 0).toLocaleString()}<div style={{ fontSize: 11, color: 'var(--tgd-muted-text)' }}>{formatFixed2(l.expected_weight ?? 0)} กก.</div></td>
-                        <td style={{ textAlign: 'right' }}>{Number(l.counted_boxes ?? 0).toLocaleString()}<div style={{ fontSize: 11, color: 'var(--tgd-muted-text)' }}>{formatFixed2(l.counted_weight ?? 0)} กก.</div></td>
-                        <td style={{ textAlign: 'right', fontWeight: 700, color: boxDiff < 0 ? '#dc2626' : boxDiff > 0 ? '#2563eb' : undefined }}>
+                        <td style={NUM_CELL}>{Number(l.expected_boxes ?? 0).toLocaleString()}<div style={{ fontSize: 11, color: 'var(--tgd-muted-text)' }}>{formatFixed2(l.expected_weight ?? 0)} กก.</div></td>
+                        <td style={NUM_CELL}>{Number(l.counted_boxes ?? 0).toLocaleString()}<div style={{ fontSize: 11, color: 'var(--tgd-muted-text)' }}>{formatFixed2(l.counted_weight ?? 0)} กก.{l.weight_estimated && <span title={`ประมาณจาก ${l.weight_per_box} กก./กล่อง ของ lot`} style={{ color: '#b45309', fontWeight: 600 }}> (ประมาณ)</span>}</div></td>
+                        <td style={{ ...NUM_CELL, fontWeight: 700, color: boxDiff < 0 ? '#dc2626' : boxDiff > 0 ? '#2563eb' : undefined }}>
                           {boxDiff > 0 ? '+' : ''}{boxDiff.toLocaleString()}
                         </td>
-                        <td><Badge label={LOCATION_COUNT_RESULT_LABELS[l.result] ?? l.result} color={RESULT_COLORS[l.result] ?? '#64748b'} /></td>
                         <td>
-                          <div>{l.note ?? ''}</div>
+                          <Badge label={LOCATION_COUNT_OUTCOME_LABELS[outcome] ?? l.result} color={OUTCOME_COLORS[outcome] ?? '#64748b'} />
+                          {systemAt && <div style={{ fontSize: 12, marginTop: 4 }}>ในระบบอยู่ที่ <span style={{ fontFamily: 'monospace', fontWeight: 700 }}>{systemAt}</span></div>}
+                          {outcome === 'NOT_IN_SYSTEM' && <div style={{ fontSize: 12, marginTop: 4, color: 'var(--tgd-muted-text)' }}>ไม่พบรหัสนี้ในระบบ</div>}
+                        </td>
+                        <td style={{ overflowWrap: 'anywhere' }}>
+                          <div>{systemAt &&(note.startsWith('ในระบบอยู่ที่') || note === 'ในระบบยังไม่ระบุ Location') ? '' : note}</div>
                           {l.found_location_code && <div style={{ fontSize: 12 }}>พบที่ {l.found_location_code}</div>}
                           <div style={{ fontSize: 11, color: 'var(--tgd-muted-text)' }}>{countedByLabel(l)} · {formatDateTime(l.counted_at)}</div>
                         </td>
                       </tr>
                     );
                   }) : (
-                    <tr><td colSpan={10}>{query.trim() ? 'ไม่พบผลการนับที่ตรงกับคำค้น' : varianceOnly ? <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>ไม่มีรายการที่ไม่ตรง<PartyPopper size={16} aria-hidden="true" /></span> : 'ยังไม่มีผลการนับ'}</td></tr>
+                    <tr><td colSpan={10}>{query.trim() ? 'ไม่พบผลการนับที่ตรงกับคำค้น' : outcomeFilter ? `ไม่มีรายการ "${LOCATION_COUNT_OUTCOME_LABELS[outcomeFilter]}"` : varianceOnly ? <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>ไม่มีรายการที่ไม่ตรง<PartyPopper size={16} aria-hidden="true" /></span> : 'ยังไม่มีผลการนับ'}</td></tr>
                   )}
                 </tbody>
               </table>

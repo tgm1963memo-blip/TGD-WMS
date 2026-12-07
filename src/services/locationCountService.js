@@ -14,6 +14,45 @@ export const LOCATION_COUNT_RESULT_LABELS = Object.freeze({
   UNEXPECTED: 'ไม่อยู่ในระบบ',
 });
 
+// What a counted line means to the reviewer. UNEXPECTED (counted on a row
+// where the system expects nothing) splits in two: the tracking code
+// matches a lot in the system (the goods exist, the location is wrong) or
+// it matches nothing at all.
+export const LOCATION_COUNT_OUTCOMES = Object.freeze(['MATCH', 'SHORT', 'OVER', 'MISSING', 'WRONG_LOCATION', 'NOT_IN_SYSTEM']);
+
+export const LOCATION_COUNT_OUTCOME_LABELS = Object.freeze({
+  MATCH: 'ตรง',
+  SHORT: 'ขาด',
+  OVER: 'เกิน',
+  MISSING: 'ไม่พบ',
+  WRONG_LOCATION: 'มีในระบบ · Location ไม่ตรง',
+  NOT_IN_SYSTEM: 'ไม่มีในระบบ',
+});
+
+export const LOCATION_COUNT_OUTCOME_HINTS = Object.freeze({
+  MATCH: 'จำนวนตรงกับระบบ',
+  SHORT: 'นับได้น้อยกว่าระบบ',
+  OVER: 'นับได้มากกว่าระบบ',
+  MISSING: 'ระบบบอกว่ามี แต่นับไม่เจอ',
+  WRONG_LOCATION: 'lot นี้มีในระบบ แต่บันทึกไว้ที่อื่น',
+  NOT_IN_SYSTEM: 'รหัสนี้ไม่มีในระบบเลย ต้องตรวจสอบ',
+});
+
+// line: a count line ({ result, deposit_line_id }) or a full-report row
+// ({ result, kind }).
+export function locationCountOutcome(line) {
+  if (line?.result !== 'UNEXPECTED') return line?.result ?? null;
+  if (line.kind === 'FOUND_ELSEWHERE' || line.deposit_line_id) return 'WRONG_LOCATION';
+  return 'NOT_IN_SYSTEM';
+}
+
+// Older counts saved "ในระบบอยู่ที่ null" when the lot had no location.
+export function cleanLocationCountNote(note) {
+  const text = String(note ?? '').trim();
+  if (/^ในระบบอยู่ที่\s*(null|undefined)?$/.test(text)) return 'ในระบบยังไม่ระบุ Location';
+  return text;
+}
+
 export const LOCATION_COUNT_STATUS_LABELS = Object.freeze({
   OPEN: 'กำลังนับ',
   SUBMITTED: 'รอตรวจ',
@@ -101,11 +140,24 @@ export async function listLocationCountLines(sessionId) {
   if (!sessionId) return { data: [], error: null };
   const { data, error } = await supabase
     .from('tgd_location_count_lines')
-    .select('*')
+    .select('*, deposit_line:tgd_customer_deposit_request_lines!tgd_location_count_lines_deposit_line_id_fkey(weight_per_box)')
     .eq('session_id', sessionId)
     .order('location_code', { ascending: true })
     .order('pallet_no', { ascending: true, nullsFirst: false });
-  return { data: data ?? [], error };
+  return { data: (data ?? []).map(withEstimatedCountWeight), error };
+}
+
+// Counters often type boxes only for a pallet found off its row. Fill the
+// weight from the lot's kg per box (boxes x weight_per_box) and flag it as
+// an estimate; what the counter saved is not changed.
+export function withEstimatedCountWeight(row) {
+  const { deposit_line: depositLine, ...line } = row ?? {};
+  const boxes = Number(line.counted_boxes ?? 0);
+  const perBox = Number(depositLine?.weight_per_box ?? 0);
+  if (boxes > 0 && !(Number(line.counted_weight ?? 0) > 0) && perBox > 0) {
+    return { ...line, counted_weight: Math.round(boxes * perBox * 100) / 100, weight_estimated: true, weight_per_box: perBox };
+  }
+  return line;
 }
 
 // Pallets whose tracking code contains the query (3+ characters), in a

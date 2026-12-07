@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { LoadingState } from '../../components/ui/LoadingState.jsx';
-import { LOCATION_COUNT_RESULT_LABELS, getLocationCountFullReport } from '../../services/locationCountService.js';
+import { LOCATION_COUNT_OUTCOME_LABELS, cleanLocationCountNote, getLocationCountFullReport, locationCountOutcome } from '../../services/locationCountService.js';
 import { downloadExcelRows } from '../../utils/excelFileUtils.js';
 import { formatFixed2, round2 } from '../../utils/numberFormat.js';
 import { buildPalletCode } from '../../utils/locationCodeUtils.js';
@@ -10,7 +10,7 @@ import { zoneNamesForLocationText } from '../../utils/locationGroupUtils.js';
 // with stock not yet on a pallet, and every counted line -- each marked
 // counted or not. Rows not counted yet show today's stock.
 
-const KIND_LABELS = { PALLET: 'มี Location', UNLOCATED: 'ยังไม่ระบุ Location', FOUND_ELSEWHERE: 'พบนอกตำแหน่งในระบบ', UNEXPECTED: 'ไม่อยู่ในระบบ' };
+const KIND_LABELS = { PALLET: 'มี Location', UNLOCATED: 'ยังไม่ระบุ Location', FOUND_ELSEWHERE: 'มีในระบบ · Location ไม่ตรง', UNEXPECTED: 'ไม่มีในระบบ' };
 const FILTERS = [
   ['all', 'ทั้งหมด'],
   ['not_counted', 'ยังไม่นับ'],
@@ -96,9 +96,9 @@ export function buildFullReportExportRows(rows, zoneGroups = []) {
     'ในระบบ (กก.)': num(r.expected_weight),
     'นับได้ (กก.)': isCounted(r) ? num(r.counted_weight) : '',
     'ต่าง (กก.)': isCounted(r) ? round2(num(r.counted_weight) - num(r.expected_weight)) : '',
-    'ผล': isCounted(r) ? (LOCATION_COUNT_RESULT_LABELS[r.result] ?? r.result) : 'ยังไม่นับ',
+    'ผล': isCounted(r) ? (LOCATION_COUNT_OUTCOME_LABELS[locationCountOutcome(r)] ?? r.result) : 'ยังไม่นับ',
     'พบที่': r.found_location_code ?? '',
-    'หมายเหตุ': r.note ?? '',
+    'หมายเหตุ': cleanLocationCountNote(r.note),
     'ผู้นับ': counterLabel(r),
     'เวลานับ': formatDateTime(r.counted_at),
   }));
@@ -200,9 +200,9 @@ export function StockCountFullReport({ session, query, zoneGroups }) {
                     {counted ? `${boxDiff > 0 ? '+' : ''}${boxDiff.toLocaleString()}` : ''}
                   </td>
                   <td>
-                    {counted && <div style={{ fontWeight: 700 }}>{LOCATION_COUNT_RESULT_LABELS[r.result] ?? r.result}</div>}
+                    {counted && <div style={{ fontWeight: 700 }}>{LOCATION_COUNT_OUTCOME_LABELS[locationCountOutcome(r)] ?? r.result}</div>}
                     <div style={{ fontSize: 11, color: 'var(--tgd-muted-text)' }}>{counterLabel(r)}{r.counted_at ? ` · ${formatDateTime(r.counted_at)}` : ''}</div>
-                    {r.note && <div style={{ fontSize: 11 }}>{r.note}</div>}
+                    {r.note && <div style={{ fontSize: 11 }}>{cleanLocationCountNote(r.note)}</div>}
                   </td>
                 </tr>
               );
