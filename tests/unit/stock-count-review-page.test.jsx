@@ -17,8 +17,8 @@ vi.mock('../../src/services/locationCountService.js', async (importOriginal) => 
 vi.mock('../../src/services/warehouseLayoutService.js', () => ({ getActiveLocations: mocks.locations }));
 vi.mock('../../src/services/customerProductCatalogService.js', () => ({ listCustomerProducts: vi.fn().mockResolvedValue({ data: [] }) }));
 vi.mock('../../src/services/customerDocumentAttachmentService.js', () => ({ resolveCountPhotoUrls: mocks.photos }));
-vi.mock('../../src/utils/excelFileUtils.js', () => ({ downloadExcelRows: mocks.download }));
-import { StockCountReviewPage } from '../../src/features/inventory/StockCountReviewPage.jsx';
+vi.mock('../../src/utils/excelFileUtils.js', () => ({ downloadExcelRows: mocks.download, downloadExcelWorkbookMultiSheet: mocks.download }));
+import { StockCountReviewPage, buildCountExportSheets } from '../../src/features/inventory/StockCountReviewPage.jsx';
 
 const session = { id: 's1', count_no: 'CNT-20261007-0001', status: 'SUBMITTED', started_at: '2026-10-07T03:00:00Z', started_by_email: 'staff@x', locationCount: 1, lineCount: 2, varianceCount: 1 };
 const lines = [
@@ -50,12 +50,45 @@ describe('StockCountReviewPage', () => {
     expect(screen.getByText('Ham')).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: 'Export Excel' }));
-    const [rows] = mocks.download.mock.calls[0];
+    const [sheets] = mocks.download.mock.calls[0];
+    const { rows } = sheets.find((s) => s.name === 'ผลการนับทั้งหมด');
     expect(rows).toHaveLength(2);
     expect(rows[0]).toMatchObject({ 'พาเลท': '42-R-11-01', 'ต่าง (กล่อง)': -1, 'ผล': 'ขาด' });
 
     fireEvent.click(screen.getByTestId('stock-count-mark-reviewed'));
     await waitFor(() => expect(mocks.status).toHaveBeenCalledWith('s1', 'REVIEWED', { note: '' }));
+  });
+
+  it('splits "counted where the system expects nothing" into wrong location vs not in the system', async () => {
+    const split = [
+      // The system expects lot l9 on 31-L-14 pallet 3; it was found on 31-L-15.
+      { id: 'm1', location_id: 'locA', location_code: '31-L-14', pallet_no: 3, allocation_id: 'a9', deposit_line_id: 'l9', product_name: 'Sausage', expected_boxes: 100, counted_boxes: 0, result: 'MISSING' },
+      { id: 'u1', location_id: 'locB', location_code: '31-L-15', deposit_line_id: 'l9', product_name: 'Sausage', tracking_code: 'FR1', expected_boxes: 0, counted_boxes: 100, result: 'UNEXPECTED', note: 'ในระบบอยู่ที่ 31-L-14-03' },
+      // Lot with no location in the system; old note saved "null".
+      { id: 'u2', location_id: 'locB', location_code: '31-L-17', deposit_line_id: 'l8', product_name: 'Patty', tracking_code: 'FR2', expected_boxes: 0, counted_boxes: 50, result: 'UNEXPECTED', note: 'ในระบบอยู่ที่ null' },
+      // Tracking code the system has never seen.
+      { id: 'u3', location_id: 'locB', location_code: '31-L-18', deposit_line_id: null, product_name: 'Mystery', tracking_code: 'ZZ9', expected_boxes: 0, counted_boxes: 10, result: 'UNEXPECTED' },
+    ];
+    mocks.lines.mockResolvedValue({ data: split, error: null });
+    render(<MemoryRouter><StockCountReviewPage /></MemoryRouter>);
+    fireEvent.click(await screen.findByRole('button', { name: 'ดูผล' }));
+    await screen.findByText('Mystery');
+
+    expect(within(screen.getByTestId('stock-count-outcome-WRONG_LOCATION')).getByText('2')).toBeInTheDocument();
+    expect(within(screen.getByTestId('stock-count-outcome-NOT_IN_SYSTEM')).getByText('1')).toBeInTheDocument();
+    expect(screen.queryByText('ในระบบอยู่ที่ null')).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId('stock-count-outcome-NOT_IN_SYSTEM'));
+    expect(screen.getByText('Mystery')).toBeInTheDocument();
+    expect(screen.queryByText('Patty')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('stock-count-outcome-clear'));
+
+    const sheets = buildCountExportSheets(split);
+    expect(sheets.map((s) => s.name)).toEqual(['สรุป', 'ผลการนับทั้งหมด', 'มีในระบบ-Location ไม่ตรง', 'ไม่มีในระบบ']);
+    const wrong = sheets[2].rows;
+    expect(wrong.map((r) => [r['รหัสติดตาม'], r['ในระบบอยู่ที่']])).toEqual([['FR1', '31-L-14-03'], ['FR2', 'ยังไม่ระบุ Location']]);
+    expect(sheets[3].rows.map((r) => r['รหัสติดตาม'])).toEqual(['ZZ9']);
+    expect(sheets[0].rows.find((r) => r['ผล'] === 'ไม่มีในระบบ')['จำนวนรายการ']).toBe(1);
   });
 
   it('searches every counted line by tracking code, even with variances-only on', async () => {

@@ -611,8 +611,8 @@ export function StockCountScreen({ api, onBack }) {
       productName: hit.product_name ?? '',
       boxes: hit.expected_boxes != null ? String(hit.expected_boxes) : '',
       weight: hit.expected_weight != null ? String(hit.expected_weight) : '',
-      note: isUnlocatedHit(hit)
-        ? 'ในระบบยังไม่ระบุ Location'
+      note: isUnlocatedHit(hit) || !hit.location_code
+        ?'ในระบบยังไม่ระบุ Location'
         : `ในระบบอยู่ที่ ${hit.pallet_no != null ? buildPalletCode(hit.location_code, hit.pallet_no) : hit.location_code}`,
     });
     setRowQuery('');
