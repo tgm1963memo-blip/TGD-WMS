@@ -15,6 +15,7 @@ import {
   recordGuestCountRow,
   saveGuestCredentials,
   searchGuestCountTracking,
+  suggestGuestCountTracking,
 } from '../../services/locationCountGuestService.js';
 
 // /count/:token -- public page (no login) for someone a staff member invited
@@ -53,6 +54,7 @@ export function buildGuestCountApi(token, guestKey, onInvalid) {
     expected: (locationId) => getGuestCountExpected(token, guestKey, locationId),
     record: (_sessionId, locationId, results, expectedVersion) => recordGuestCountRow(token, guestKey, locationId, results, expectedVersion),
     search: (_sessionId, query) => searchGuestCountTracking(token, guestKey, query),
+    suggest: (code) => suggestGuestCountTracking(token, guestKey, code),
     start: async () => ({ data: null, error: new Error('ไม่มีสิทธิ์เริ่มรอบนับ') }),
     submit: async () => ({ data: null, error: new Error('ไม่มีสิทธิ์ส่งผลการนับ') }),
   };

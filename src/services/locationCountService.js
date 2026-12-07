@@ -294,6 +294,38 @@ export async function getLocationCountFullReport(sessionId) {
 export const canCorrectLocationCountLine = (role, line) =>
   canReviewLocationCount(role) && line?.result === 'UNEXPECTED' && Boolean(line?.location_id) && !line?.allocation_id;
 
+// ── Tracking code shape ──────────────────────────────────────────────
+// Every code the system makes is prefix + YYMMDD + 3-digit number, e.g.
+// FR261117001 (tgd_generate_deposit_line_tracking_code). Same rules and
+// messages as tgd_location_count_tracking_code_problem in
+// supabase/migrations/20261208100000_location_count_tracking_code_guard.sql,
+// which refuses the save when a code matches no lot and fails them.
+
+export const TRACKING_CODE_PREFIXES = ['FR', 'FF', 'FZ', 'CH', 'AM', 'XX'];
+export const TRACKING_CODE_LENGTH = 11;
+const TRACKING_CODE_HINT = `รหัสต้องมี ${TRACKING_CODE_LENGTH} ตัว เช่น FR261117001`;
+
+// Upper case, no spaces or dashes.
+export const normalizeTrackingCode = (raw) => String(raw ?? '').replace(/[\s-]+/g, '').toUpperCase();
+
+// What is wrong with a code's shape, or null when it looks right (or is empty).
+export function trackingCodeProblem(raw, today = new Date()) {
+  const code = normalizeTrackingCode(raw);
+  if (!code) return null;
+  if (/[฀-๿]/.test(code)) return 'มีตัวอักษรไทย ให้เปลี่ยนแป้นเป็นภาษาอังกฤษ';
+  const prefix = code.slice(0, 2);
+  if (!TRACKING_CODE_PREFIXES.some((p) => p.startsWith(prefix))) return `ต้องขึ้นต้นด้วย ${TRACKING_CODE_PREFIXES.slice(0, -1).join(', ')} หรือ ${TRACKING_CODE_PREFIXES.at(-1)}`;
+  if (code.length < TRACKING_CODE_LENGTH) return `ขาด ${TRACKING_CODE_LENGTH - code.length} หลัก (${TRACKING_CODE_HINT})`;
+  if (code.length > TRACKING_CODE_LENGTH) return `เกิน ${code.length - TRACKING_CODE_LENGTH} หลัก (${TRACKING_CODE_HINT})`;
+  const digits = code.slice(2);
+  if (!/^\d{9}$/.test(digits)) return `หลัง ${prefix} ต้องเป็นตัวเลข 9 หลัก (ระวัง O กับ 0, I กับ 1)`;
+  const [yy, mm, dd] = [digits.slice(0, 2), digits.slice(2, 4), digits.slice(4, 6)].map(Number);
+  const date = new Date(Date.UTC(2000 + yy, mm - 1, dd));
+  if (mm < 1 || mm > 12 || date.getUTCMonth() !== mm - 1 || date.getUTCDate() !== dd) return `วันที่ในรหัส (${digits.slice(0, 6)}) ไม่ใช่วันที่จริง`;
+  if (date.getTime() > Date.UTC(today.getFullYear(), today.getMonth(), today.getDate() + 1)) return `วันที่ในรหัส (${digits.slice(0, 6)}) ยังมาไม่ถึง`;
+  return null;
+}
+
 // Lots whose tracking code equals the query or is one typo away.
 export async function suggestLocationCountTracking(code) {
   if (!supabase) return missingSupabaseClientResult();

@@ -1,6 +1,7 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { Modal } from '../../components/ui/Modal.jsx';
-import { correctLocationCountLine, suggestLocationCountTracking } from '../../services/locationCountService.js';
+import { correctLocationCountLine, trackingCodeProblem } from '../../services/locationCountService.js';
+import { useTrackingSuggestions } from '../../hooks/useTrackingSuggestions.js';
 
 // Admin correction of one counted pallet the system did not expect on the
 // row: fix a mistyped tracking code (pick from lots one typo away), the
@@ -8,31 +9,7 @@ import { correctLocationCountLine, suggestLocationCountTracking } from '../../se
 
 const n = (v) => Number(v ?? 0).toLocaleString();
 
-// Lots matching (or one typo away from) the code being typed.
-export function useTrackingSuggestions(code, onError) {
-  const [suggest, setSuggest] = useState({ code: null, list: [], loading: false });
-  useEffect(() => {
-    const q = code.trim();
-    if (q.length < 4) { setSuggest({ code: q, list: [], loading: false }); return undefined; }
-    let alive = true;
-    setSuggest((prev) => ({ ...prev, loading: true }));
-    const timer = setTimeout(async () => {
-      const { data, error: e } = await suggestLocationCountTracking(q);
-      if (!alive) return;
-      setSuggest({ code: q, list: data ?? [], loading: false });
-      if (e) onError?.(e.message ?? 'ค้นหารหัสไม่สำเร็จ');
-    }, 300);
-    return () => { alive = false; clearTimeout(timer); };
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [code]);
-  const ready = suggest.code === code.trim() && !suggest.loading;
-  return {
-    loading: suggest.loading,
-    ready,
-    exact: ready ? suggest.list.find((s) => s.exact) ?? null : null,
-    near: ready ? suggest.list.filter((s) => !s.exact) : [],
-  };
-}
+export { useTrackingSuggestions };
 
 // Match / no match banner plus the near codes to pick from.
 export function TrackingSuggestions({ code, s, onPick }) {
@@ -82,7 +59,9 @@ export function StockCountCorrectLineSheet({ line, onClose, onSaved }) {
   const [error, setError] = useState('');
   const suggestions = useTrackingSuggestions(code, setError);
   const { ready, exact } = suggestions;
-  const canSave = !busy && Number(boxes) > 0 && reason.trim() && (code.trim().length === 0 || ready);
+  // A code that matches no lot must at least have the right shape.
+  const shapeProblem = ready && !exact ? trackingCodeProblem(code) : null;
+  const canSave = !busy && Number(boxes) > 0 && reason.trim() && (code.trim().length === 0 || (ready && !shapeProblem));
 
   async function save() {
     setBusy(true); setError('');
@@ -119,6 +98,12 @@ export function StockCountCorrectLineSheet({ line, onClose, onSaved }) {
         </label>
 
         <TrackingSuggestions code={code} s={suggestions} onPick={setCode} />
+
+        {shapeProblem && (
+          <div className="banner banner-danger" role="alert" style={{ margin: 0 }} data-testid="correct-line-shape-problem">
+            รหัสนี้ไม่ถูกรูปแบบ: {shapeProblem}
+          </div>
+        )}
 
         {ready && !exact && (
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))', gap: 10 }}>
