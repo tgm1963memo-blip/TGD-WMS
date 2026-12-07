@@ -28,7 +28,7 @@ import { getActiveLocations } from '../../services/warehouseLayoutService.js';
 import { StockCountInviteSheet } from '../handheld/StockCountInviteSheet.jsx';
 import { StockCountFullReport } from './StockCountFullReport.jsx';
 import { StockCountAdjustView } from './StockCountAdjustView.jsx';
-import { StockCountCorrectLineSheet } from './StockCountCorrectLineSheet.jsx';
+import { StockCountBulkCorrectSheet, StockCountCorrectLineSheet } from './StockCountCorrectLineSheet.jsx';
 import { downloadExcelWorkbookMultiSheet } from '../../utils/excelFileUtils.js';
 import { formatFixed2, round2 } from '../../utils/numberFormat.js';
 import { buildPalletCode, parseLocationCode, sortSides } from '../../utils/locationCodeUtils.js';
@@ -210,6 +210,9 @@ export function StockCountReviewPage() {
   const [stockHits, setStockHits] = useState({ query: '', hits: [], loading: false });
   const [inviteOpen, setInviteOpen] = useState(false);
   const [editing, setEditing] = useState(null);
+  // Rows ticked for a bulk tracking-code correction.
+  const [selectedIds, setSelectedIds] = useState(() => new Set());
+  const [bulkOpen, setBulkOpen] = useState(false);
   const [savedMessage, setSavedMessage] = useState('');
   // 'lines' = what was counted; 'full' = whole warehouse incl. not counted / no location;
   // 'adjust' = fix pallets to the count.
@@ -257,6 +260,8 @@ export function StockCountReviewPage() {
     setSelected(session);
     setQuery('');
     setOutcomeFilter(null);
+    setSelectedIds(new Set());
+    setSavedMessage('');
     setView('lines');
     setLines([]); setPhotos({}); setReviewNote(session.review_note ?? ''); setError('');
     setLinesLoading(true);
@@ -282,6 +287,17 @@ export function StockCountReviewPage() {
     setSavedMessage(result?.matched
       ? `แก้ไขแล้ว: ${code} ตรงกับ lot ในระบบ${result.lot_on_this_location ? ' (lot นี้มีพาเลทที่ Location นี้อยู่แล้ว ตรวจรายการ "ไม่พบ" ของแถวนี้ด้วย)' : ''}`
       : `แก้ไขแล้ว: ${code || 'ไม่มีรหัส'} ยังไม่ตรงกับ lot ในระบบ`);
+    const reloaded = await listLocationCountLines(selected.id);
+    if (reloaded.error) { setError(reloaded.error.message ?? 'โหลดผลการนับไม่สำเร็จ'); return; }
+    setLines(reloaded.data ?? []);
+  }
+
+  // Bulk correction: rows that failed stay selected (and the sheet stays
+  // open to list them); the rest are reloaded as corrected.
+  async function handleBulkCorrected({ saved, failed, code }, allOk) {
+    setSavedMessage(`แก้รหัสเป็น ${code} แล้ว ${saved} แถว${failed.length ? ` · ไม่สำเร็จ ${failed.length} แถว` : ''}`);
+    setSelectedIds(new Set(failed.map((f) => f.line.id)));
+    if (allOk) setBulkOpen(false);
     const reloaded = await listLocationCountLines(selected.id);
     if (reloaded.error) { setError(reloaded.error.message ?? 'โหลดผลการนับไม่สำเร็จ'); return; }
     setLines(reloaded.data ?? []);
@@ -313,6 +329,24 @@ export function StockCountReviewPage() {
     return varianceOnly ? lines.filter(isLocationCountVariance) : lines;
   }, [lines, varianceOnly, query, outcomeFilter]);
   const lotLocations = useMemo(() => systemLocationsByLot(lines), [lines]);
+  const canBulkCorrect = selected?.status !== 'CANCELLED';
+  const selectableVisible = useMemo(
+    () => (canBulkCorrect ? visibleLines.filter((l) => canCorrectLocationCountLine(role, l)) : []),
+    [visibleLines, role, canBulkCorrect],
+  );
+  const selectedLines = useMemo(() => lines.filter((l) => selectedIds.has(l.id)), [lines, selectedIds]);
+  const allVisibleSelected = selectableVisible.length > 0 && selectableVisible.every((l) => selectedIds.has(l.id));
+  function toggleSelected(id) {
+    setSelectedIds((prev) => { const next = new Set(prev); if (next.has(id)) next.delete(id); else next.add(id); return next; });
+  }
+  function toggleAllVisible() {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (allVisibleSelected) selectableVisible.forEach((l) => next.delete(l.id));
+      else selectableVisible.forEach((l) => next.add(l.id));
+      return next;
+    });
+  }
   const summary = useMemo(() => {
     const byOutcome = {};
     const diffByOutcome = {};
@@ -403,6 +437,9 @@ export function StockCountReviewPage() {
           )}
           {editing && (
             <StockCountCorrectLineSheet line={editing} onClose={() => setEditing(null)} onSaved={handleCorrected} />
+          )}
+          {bulkOpen && selectedLines.length > 0 && (
+            <StockCountBulkCorrectSheet lines={selectedLines} onClose={() => setBulkOpen(false)} onDone={handleBulkCorrected} />
           )}
           {savedMessage && <div className="banner banner-success" role="status" style={{ marginBottom: 12 }} data-testid="stock-count-correct-saved">{savedMessage}</div>}
 
@@ -515,6 +552,18 @@ export function StockCountReviewPage() {
             </div>
           )}
 
+          {selectedIds.size > 0 && (
+            <div data-testid="stock-count-bulk-bar" role="region" aria-label="แถวที่เลือก"
+              style={{ position: 'sticky', top: 0, zIndex: 5, display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap', marginBottom: 10, padding: '8px 12px', border: '1px solid #7c3aed', borderRadius: 10, background: 'var(--tgd-surface)' }}>
+              <strong style={{ fontSize: 14 }}>เลือก {selectedIds.size} แถว</strong>
+              <span style={{ fontSize: 13, color: 'var(--tgd-muted-text)' }}>
+                รวม {selectedLines.reduce((s, l) => s + Number(l.counted_boxes ?? 0), 0).toLocaleString()} กล่อง
+              </span>
+              <button type="button" className="btn btn-primary btn-sm" onClick={() => setBulkOpen(true)} data-testid="stock-count-bulk-correct">แก้รหัสติดตามที่เลือก</button>
+              <button type="button" className="btn btn-secondary btn-sm" onClick={() => setSelectedIds(new Set())}>ล้างที่เลือก</button>
+            </div>
+          )}
+
           {linesLoading ? <LoadingState /> : (
             <div className="table-wrapper">
               <table className="data-table stock-count-line-table" style={{ fontSize: 13, tableLayout: 'fixed', width: '100%', minWidth: 1220 }} data-testid="stock-count-line-table">
@@ -523,7 +572,15 @@ export function StockCountReviewPage() {
                 </colgroup>
                 <thead>
                   <tr>
-                    <th>รูป</th><th>Location / พาเลท</th><th>Zone</th><th>สินค้า</th><th>LOT / รหัสติดตาม</th>
+                    <th>
+                      {selectableVisible.length > 0 ? (
+                        <label style={{ display: 'inline-flex', alignItems: 'center', gap: 4, cursor: 'pointer' }} title="เลือกทุกแถวที่แก้ได้ในหน้านี้">
+                          <input type="checkbox" aria-label="เลือกทุกแถวที่แก้ได้" data-testid="stock-count-select-all"
+                            checked={allVisibleSelected} onChange={toggleAllVisible} />
+                          รูป
+                        </label>
+                      ) : 'รูป'}
+                    </th><th>Location / พาเลท</th><th>Zone</th><th>สินค้า</th><th>LOT / รหัสติดตาม</th>
                     <th style={NUM_CELL}>ในระบบ</th><th style={NUM_CELL}>นับได้</th><th style={NUM_CELL}>ต่าง</th>
                     <th>ผล</th><th>หมายเหตุ / ผู้นับ</th>
                   </tr>
@@ -536,8 +593,12 @@ export function StockCountReviewPage() {
                     const systemAt = systemLocationText(l, lotLocations);
                     const note = cleanLocationCountNote(l.note);
                     return (
-                      <tr key={l.id}>
+                      <tr key={l.id} style={selectedIds.has(l.id) ? { background: 'color-mix(in srgb, #7c3aed 6%, transparent)' } : undefined}>
                         <td>
+                          {canBulkCorrect && canCorrectLocationCountLine(role, l) && (
+                            <input type="checkbox" aria-label={`เลือก ${palletLabel(l)} ${l.tracking_code ?? ''}`} data-testid={`stock-count-select-${l.id}`}
+                              checked={selectedIds.has(l.id)} onChange={() => toggleSelected(l.id)} style={{ display: 'block', marginBottom: 4 }} />
+                          )}
                           {photo ? (
                             <a href={photo.url} target="_blank" rel="noopener noreferrer">
                               <img src={photo.url} alt="" style={{ width: 56, height: 56, objectFit: 'cover', borderRadius: 6, display: 'block' }} />

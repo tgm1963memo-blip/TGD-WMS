@@ -7,7 +7,7 @@ vi.mock('../../src/services/locationCountService.js', async (importOriginal) => 
   suggestLocationCountTracking: mocks.suggest,
   correctLocationCountLine: mocks.correct,
 }));
-import { StockCountCorrectLineSheet } from '../../src/features/inventory/StockCountCorrectLineSheet.jsx';
+import { StockCountBulkCorrectSheet, StockCountCorrectLineSheet } from '../../src/features/inventory/StockCountCorrectLineSheet.jsx';
 import { canCorrectLocationCountLine } from '../../src/services/locationCountService.js';
 
 const typo = { id: 'u1', location_id: 'locB', location_code: '41-R-00', tracking_code: 'FR26117001', deposit_line_id: null, counted_boxes: 32, counted_weight: 0, note: '16/16', result: 'UNEXPECTED' };
@@ -47,6 +47,41 @@ describe('StockCountCorrectLineSheet', () => {
     fireEvent.change(screen.getByTestId('correct-line-reason'), { target: { value: 'x' } });
     fireEvent.click(screen.getByTestId('correct-line-save'));
     expect(await screen.findByRole('alert')).toHaveTextContent('ถูกปรับยอดไปแล้ว');
+  });
+
+  it('bulk: needs a code that matches a lot, keeps each line own boxes/kg/note, lists failures', async () => {
+    const a = { ...typo, id: 'a', counted_boxes: 32, note: '16/16' };
+    const b = { ...typo, id: 'b', counted_boxes: 21, note: null, counted_weight: 315, weight_estimated: true };
+    const c = { ...typo, id: 'c', counted_boxes: 32, note: '15/16', counted_weight: 480 };
+    mocks.correct.mockImplementation(async (id) => (id === 'c'
+      ? { data: null, error: { message: 'รายการนี้ถูกปรับยอดไปแล้ว' } }
+      : { data: { matched: true }, error: null }));
+    const onDone = vi.fn();
+    render(<StockCountBulkCorrectSheet lines={[a, b, c]} onClose={vi.fn()} onDone={onDone} />);
+
+    // Starts from the code all three share; it matches no lot, so no save.
+    expect(screen.getByTestId('correct-line-code')).toHaveValue('FR26117001');
+    fireEvent.change(screen.getByTestId('correct-line-reason'), { target: { value: 'พิมพ์ตก 1 ตัว' } });
+    await screen.findByTestId('correct-line-no-match');
+    expect(screen.getByTestId('bulk-correct-save')).toBeDisabled();
+
+    fireEvent.click(await screen.findByTestId('correct-suggestion-FR261117001'));
+    await screen.findByTestId('correct-line-match');
+    // 85 boxes counted, lot received 534: no warning.
+    expect(screen.queryByTestId('bulk-correct-more-than-lot')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('bulk-correct-save'));
+
+    await waitFor(() => expect(onDone).toHaveBeenCalled());
+    expect(mocks.correct).toHaveBeenCalledTimes(3);
+    expect(mocks.correct).toHaveBeenCalledWith('a', expect.objectContaining({ trackingCode: 'FR261117001', boxes: 32, weight: 0, note: '16/16', reason: 'พิมพ์ตก 1 ตัว' }));
+    // An estimated kg is not saved as if counted.
+    expect(mocks.correct).toHaveBeenCalledWith('b', expect.objectContaining({ boxes: 21, weight: 0, note: '' }));
+    expect(mocks.correct).toHaveBeenCalledWith('c', expect.objectContaining({ boxes: 32, weight: 480, note: '15/16' }));
+    const [result, allOk] = onDone.mock.calls[0];
+    expect(allOk).toBe(false);
+    expect(result.saved).toBe(2);
+    expect(result.failed.map((f) => f.line.id)).toEqual(['c']);
+    expect(await screen.findByTestId('bulk-correct-failed')).toHaveTextContent('ถูกปรับยอดไปแล้ว');
   });
 
   it('lets only reviewers correct, and only pallets the system did not expect on the row', () => {
