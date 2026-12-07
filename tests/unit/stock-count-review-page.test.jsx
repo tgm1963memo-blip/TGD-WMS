@@ -77,6 +77,9 @@ describe('StockCountReviewPage', () => {
     expect(within(screen.getByTestId('stock-count-outcome-WRONG_LOCATION')).getByText('2')).toBeInTheDocument();
     expect(within(screen.getByTestId('stock-count-outcome-NOT_IN_SYSTEM')).getByText('1')).toBeInTheDocument();
     expect(screen.queryByText('ในระบบอยู่ที่ null')).not.toBeInTheDocument();
+    // Extra pallets counted in boxes only: the kg total says it is skewed.
+    expect(screen.getByTestId('stock-count-stat-ต่างรวม (กก.)')).toHaveTextContent('3 รายการนับแต่กล่อง ไม่ได้กรอก กก.');
+    expect(screen.getByTestId('stock-count-outcome-NOT_IN_SYSTEM')).toHaveTextContent('ต่าง +10 กล่อง · 0.00 กก.');
 
     fireEvent.click(screen.getByTestId('stock-count-outcome-NOT_IN_SYSTEM'));
     expect(screen.getByText('Mystery')).toBeInTheDocument();
