@@ -108,6 +108,20 @@ export function countedByLabel(line) {
 const COUNT_STAFF_ROLES = ['admin', 'warehouse_admin', 'warehouse_manager', 'warehouse_staff'];
 const SEARCH_MIN_CHARS = 3;
 
+// Short customer name for a file name: drops the branch in brackets, the
+// company form (บริษัท / จำกัด / Co.,Ltd. ...) and punctuation.
+export function customerFileSlug(name) {
+  return String(name ?? '')
+    .replace(/\([^)]*\)/g, ' ')
+    .replace(/บริษัท|จำกัด|มหาชน|ห้างหุ้นส่วน(สามัญ)?(นิติบุคคล)?/g, ' ')
+    .replace(/\b(co\.?\s*,?\s*ltd|company\s+limited|limited|ltd|inc|corp(oration)?|pcl|plc|llc)\b\.?/gi, ' ')
+    .replace(/[\\/:*?"<>|,.()&'+]/g, ' ')
+    .replace(/[\s-]+/g, '-')
+    .replace(/^-|-$/g, '')
+    .slice(0, 30)
+    .replace(/-$/, '');
+}
+
 // Count lines whose tracking code, product, LOT or location contains the query.
 export function filterCountLines(lines, query) {
   const q = String(query ?? '').trim().toUpperCase();
@@ -335,8 +349,7 @@ export function StockCountReviewPage() {
     () => (customerFilter ? lines.filter((l) => countLineCustomerKey(l) === customerFilter) : lines),
     [lines, customerFilter],
   );
-  const exportCustomerSlug = (customers.find((c) => c.key === customerFilter)?.name ?? '')
-    .replace(/[\\/:*?"<>|]/g, '').replace(/\s+/g, '-').slice(0, 40);
+  const exportCustomerSlug = customerFileSlug(customers.find((c) => c.key === customerFilter)?.name);
   const visibleLines = useMemo(() => {
     if (query.trim()) return filterCountLines(scopedLines, query);
     if (outcomeFilter) return scopedLines.filter((l) => locationCountOutcome(l) === outcomeFilter);
