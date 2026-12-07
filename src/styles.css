@@ -467,6 +467,37 @@ button, .btn {
 }
 
 .btn-primary { background-color: var(--tgd-sidebar-bg); color: var(--tgm-white); border-color: var(--tgd-sidebar-bg); }
+
+/* Stock count result cards: a filter button laid out as a stacked card,
+   so it must undo the global button box (inline-flex row, fixed height,
+   nowrap). */
+.stock-count-outcome-card,
+.stock-count-outcome-card:hover {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: flex-start;
+  gap: 2px;
+  height: auto;
+  min-height: 0;
+  white-space: normal;
+  text-align: left;
+  font-size: inherit;
+  font-weight: inherit;
+  color: inherit;
+  padding: 10px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--tgd-border);
+  border-top: 3px solid var(--outcome-color, var(--tgd-border));
+  background: var(--tgd-surface);
+  transition: background-color 150ms ease-out, border-color 150ms ease-out;
+}
+.stock-count-outcome-card:hover { background: color-mix(in srgb, var(--outcome-color) 6%, var(--tgd-surface)); }
+.stock-count-outcome-card:focus-visible { outline: 2px solid var(--outcome-color); outline-offset: 2px; }
+/* Fixed column widths + its own min-width: text wraps inside a column and
+   the table scrolls sideways, so it opts out of the mobile nowrap rule. */
+.data-table.stock-count-line-table th,
+.data-table.stock-count-line-table td { white-space: normal; }
 .btn-primary:hover { background-color: var(--tgm-dark); }
 .btn-outline { background-color: transparent; color: var(--tgd-main-text); border-color: var(--tgd-border); }
 .btn-outline:hover { background-color: var(--tgd-main-bg); }
