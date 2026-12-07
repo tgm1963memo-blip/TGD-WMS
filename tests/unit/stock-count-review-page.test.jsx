@@ -94,6 +94,36 @@ describe('StockCountReviewPage', () => {
     expect(sheets[0].rows.find((r) => r['ผล'] === 'ไม่มีในระบบ')['จำนวนรายการ']).toBe(1);
   });
 
+  it('filters cards, table and export by customer', async () => {
+    const byCustomer = [
+      { id: 't1', location_id: 'loc1', location_code: '31-L-01', customer_id: 'tgm', customer_name: 'TGM', product_name: 'Bacon', expected_boxes: 10, counted_boxes: 8, result: 'SHORT' },
+      { id: 't2', location_id: 'loc1', location_code: '31-L-02', customer_id: 'tgm', customer_name: 'TGM', product_name: 'Ham', expected_boxes: 10, counted_boxes: 0, result: 'MISSING' },
+      { id: 'o1', location_id: 'loc2', location_code: '41-L-01', customer_id: 'ovo', customer_name: 'OVO', product_name: 'Egg', expected_boxes: 5, counted_boxes: 7, result: 'OVER' },
+      { id: 'n1', location_id: 'loc3', location_code: '41-R-00', customer_id: null, product_name: null, tracking_code: 'ZZ9', expected_boxes: 0, counted_boxes: 3, result: 'UNEXPECTED' },
+    ];
+    mocks.lines.mockResolvedValue({ data: byCustomer, error: null });
+    render(<MemoryRouter><StockCountReviewPage /></MemoryRouter>);
+    fireEvent.click(await screen.findByRole('button', { name: 'ดูผล' }));
+    await screen.findByText('Bacon');
+
+    const select = screen.getByTestId('stock-count-customer-filter');
+    expect([...select.options].map((o) => o.textContent)).toEqual(['ทุกลูกค้า (4 รายการ)', 'TGM (2)', 'OVO (1)', 'ไม่ทราบลูกค้า (ไม่มีในระบบ) (1)']);
+
+    fireEvent.change(select, { target: { value: 'ovo' } });
+    expect(screen.getByText('Egg')).toBeInTheDocument();
+    expect(screen.queryByText('Bacon')).not.toBeInTheDocument();
+    expect(within(screen.getByTestId('stock-count-outcome-OVER')).getByText('1')).toBeInTheDocument();
+    expect(within(screen.getByTestId('stock-count-outcome-SHORT')).getByText('0')).toBeInTheDocument();
+    // The adjust button still counts the whole session.
+    expect(screen.getByTestId('stock-count-open-adjust')).toHaveTextContent('(4)');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Export Excel' }));
+    const [sheets, filename] = mocks.download.mock.calls[0];
+    expect(sheets[1].rows.map((r) => r['ลูกค้า'])).toEqual(['OVO']);
+    expect(filename).toBe('stock-count-CNT-20261007-0001-OVO.xlsx');
+    expect(sheets[1].headers).toHaveLength(sheets[1].columnWidths.length);
+  });
+
   it('shortens a long list of system pallets', () => {
     expect(shortPalletList('A, B, C, D, E')).toBe('A, B, C และอีก 2 พาเลท');
     expect(shortPalletList('A, B')).toBe('A, B');
