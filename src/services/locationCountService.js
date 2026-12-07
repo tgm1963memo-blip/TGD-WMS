@@ -266,6 +266,37 @@ export async function getLocationCountFullReport(sessionId) {
   return { data: Array.isArray(data) ? data : [], error };
 }
 
+// ── Correct a counted line (mistyped tracking code etc.) ─────────────
+// See supabase/migrations/20261207100000_location_count_correct_line.sql.
+// Only lines the system did not expect on the row can be corrected.
+
+export const canCorrectLocationCountLine = (role, line) =>
+  canReviewLocationCount(role) && line?.result === 'UNEXPECTED' && Boolean(line?.location_id) && !line?.allocation_id;
+
+// Lots whose tracking code equals the query or is one typo away.
+export async function suggestLocationCountTracking(code) {
+  if (!supabase) return missingSupabaseClientResult();
+  const { data, error } = await supabase.rpc('tgd_location_count_suggest_tracking', { p_code: code });
+  return { data: Array.isArray(data) ? data : [], error };
+}
+
+// -> { line, matched, lot_on_this_location }
+export async function correctLocationCountLine(lineId, { trackingCode, boxes, weight, note, reason, productName = null, customerProductCode = null, lotNo = null }) {
+  if (!supabase) return missingSupabaseClientResult();
+  const { data, error } = await supabase.rpc('tgd_location_count_correct_line', {
+    p_line_id: lineId,
+    p_tracking_code: trackingCode || null,
+    p_counted_boxes: Number(boxes) || 0,
+    p_counted_weight: Number(weight) || 0,
+    p_note: note || null,
+    p_reason: reason,
+    p_product_name: productName || null,
+    p_customer_product_code: customerProductCode || null,
+    p_lot_no: lotNo || null,
+  });
+  return { data: data ?? null, error };
+}
+
 // ── Adjust pallets to the count ("ปรับยอดตามผลนับ") ──────────────────
 // Only pallet allocations change (where a lot sits, boxes per pallet); the
 // lot balance, withdrawals and billing never do. See
