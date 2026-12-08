@@ -89,8 +89,10 @@ export function UnlocatedStockSummaryBody({ summary, onOpenItem, onViewAll }) {
           style={{
             display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) auto', gap: '2px 8px',
             width: '100%', minWidth: 0, boxSizing: 'border-box', textAlign: 'left',
+            // The global button rule fixes height (28–44px); these rows are three lines.
+            height: 'auto', alignItems: 'start', justifyContent: 'stretch', whiteSpace: 'normal',
             padding: '8px 10px', borderRadius: 8, border: 'none',
-            background: 'rgba(255,191,94,0.12)', color: '#fff', cursor: 'pointer', font: 'inherit',
+            background: 'rgba(255,191,94,0.12)', color: '#fff', cursor: 'pointer', font: 'inherit', lineHeight: 1.35,
           }}
         >
           <span style={{ fontSize: 13, fontWeight: 700, overflowWrap: 'anywhere', minWidth: 0 }}>{item.trackingCode ?? '-'}</span>
@@ -108,7 +110,7 @@ export function UnlocatedStockSummaryBody({ summary, onOpenItem, onViewAll }) {
       type="button"
       onClick={onViewAll}
       data-testid="unlocated-stock-view-all"
-      style={{ marginTop: 10, width: '100%', padding: '8px', borderRadius: 8, border: '1px solid rgba(255,191,94,0.5)', background: 'transparent', color: AMBER, cursor: 'pointer', fontSize: 12, fontWeight: 600 }}
+      style={{ marginTop: 10, width: '100%', height: 'auto', padding: '8px', borderRadius: 8, border: '1px solid rgba(255,191,94,0.5)', background: 'transparent', color: AMBER, cursor: 'pointer', fontSize: 12, fontWeight: 600 }}
     >
       ดูทั้งหมด {summary.lots} รายการ
     </button>
