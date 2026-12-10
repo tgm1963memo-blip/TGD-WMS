@@ -780,6 +780,25 @@ export function WarehouseLayoutWidget() {
           </div>
         </div>
 
+        <div
+          data-testid="room-panel-qty"
+          style={{
+            alignSelf: 'stretch', display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: 6,
+            marginTop: -12, marginBottom: 24, fontVariantNumeric: 'tabular-nums', textAlign: 'center',
+          }}
+        >
+          {[
+            { value: formatQty(selected.boxes), label: 'กล่อง' },
+            { value: formatQty(selected.weight), label: 'กก.' },
+            { value: `${selected.usedPct}%`, label: 'ใช้พื้นที่' },
+          ].map((item) => (
+            <div key={item.label} style={{ padding: '8px 4px', borderRadius: 8, background: 'rgba(255,255,255,0.08)', minWidth: 0 }}>
+              <div style={{ fontSize: 15, fontWeight: 800, lineHeight: 1.2, overflowWrap: 'anywhere' }}>{item.value}</div>
+              <div style={{ fontSize: 11, opacity: 0.75, marginTop: 2 }}>{item.label}</div>
+            </div>
+          ))}
+        </div>
+
         <div style={{ width: '100%', height: 1, background: 'rgba(255,255,255,0.15)', marginBottom: 20 }} />
 
         <div style={{ alignSelf: 'stretch' }}>

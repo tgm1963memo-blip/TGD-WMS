@@ -14,7 +14,7 @@ vi.mock('../../src/services/warehouseLayoutService.js', () => ({
   getPalletDetailsAtLocation: vi.fn(async () => ({ data: { capacity: 12, pallets: [] } })),
   getSectionsWithOccupancy: vi.fn(async () => ({
     data: [{
-      id: 'z41', code: '41', name: 'ห้องเย็น 41', total: 3, totalCapacity: 36, used: 5, empty: 31, usedPct: 14,
+      id: 'z41', code: '41', name: 'ห้องเย็น 41', total: 3, totalCapacity: 36, used: 5, empty: 31, usedPct: 14, boxes: 1234, weight: 5678.5,
       groups: [{ id: 'g1', name: 'โซน A', color: 'blue', side: 'L', row_from: 1, row_to: 2 }],
       locations: [
         { id: 'l1', location_code: '41-L-01', capacity: 12, usedCount: 3 },
@@ -52,6 +52,14 @@ describe('dashboard zone focus', () => {
 
     fireEvent.click(screen.getByTestId('zone-summary-g1'));
     expect(dimmedCount()).toBe(0);
+  });
+
+  it('shows the room\'s boxes, kg and space used in the side panel', async () => {
+    render(<MemoryRouter><WarehouseLayoutWidget /></MemoryRouter>);
+    const panel = await screen.findByTestId('room-panel-qty');
+    expect(panel).toHaveTextContent('1,234กล่อง');
+    expect(panel).toHaveTextContent('5,678.5กก.');
+    expect(panel).toHaveTextContent('14%ใช้พื้นที่');
   });
 });
 
