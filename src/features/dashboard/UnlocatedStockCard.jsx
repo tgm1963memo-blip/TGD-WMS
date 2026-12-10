@@ -69,14 +69,14 @@ export function UnlocatedStockSummaryBody({ summary, onOpenItem, onViewAll }) {
     <div style={{ display: 'flex', alignItems: 'baseline', gap: 8, flexWrap: 'wrap' }}>
       <span data-testid="unlocated-stock-pct" style={{ fontSize: 28, fontWeight: 900, color: AMBER, lineHeight: 1.1 }}>{pct}%</span>
       <span style={{ fontSize: 12, opacity: 0.85 }}>
-        {formatNumber(summary.boxes)} กล่อง · {summary.lots} lot
+        {formatNumber(summary.boxes)} กล่อง · {formatNumber(summary.weight)} กก. · {summary.lots} lot
       </span>
     </div>
     <div style={{ height: 8, background: 'rgba(255,255,255,0.15)', borderRadius: 6, overflow: 'hidden', margin: '8px 0 6px' }}>
       <div style={{ height: '100%', width: `${Math.min(100, pct)}%`, background: AMBER, borderRadius: 6 }} />
     </div>
     <div style={{ fontSize: 11, opacity: 0.75, lineHeight: 1.5 }}>
-      จากสต็อกในคลังทั้งหมด {formatNumber(summary.totalBoxes)} กล่อง
+      จากสต็อกในคลังทั้งหมด {formatNumber(summary.totalBoxes)} กล่อง · {formatNumber(summary.totalWeight)} กก.
     </div>
     <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: 6, marginTop: 10 }}>
       {summary.items.slice(0, PREVIEW_COUNT).map((item) => (
@@ -201,7 +201,7 @@ export function UnlocatedStockCard() {
         <Modal isOpen onClose={() => setListOpen(false)} title="สินค้าที่ยังไม่ระบุ Location" size="lg">
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap', marginBottom: 12 }}>
             <div style={{ fontSize: 13, color: 'var(--color-text-muted)' }}>
-              {summary.lots} lot · {formatNumber(summary.boxes)} กล่อง ({summary.pct}% ของสต็อกในคลัง) · คลิกรายการเพื่อเปิดใบฝากและระบุ Location หรือติ๊กเลือกเพื่อพิมพ์สติ๊กเกอร์ A5 ของกล่องที่ยังไม่วาง
+              {summary.lots} lot · {formatNumber(summary.boxes)} กล่อง · {formatNumber(summary.weight)} กก. ({summary.pct}% ของสต็อกในคลัง) · คลิกรายการเพื่อเปิดใบฝากและระบุ Location หรือติ๊กเลือกเพื่อพิมพ์สติ๊กเกอร์ A5 ของกล่องที่ยังไม่วาง
             </div>
             <button
               type="button" className="btn btn-primary btn-sm"
