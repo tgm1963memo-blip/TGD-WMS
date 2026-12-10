@@ -11,7 +11,10 @@ vi.mock('../../src/services/warehouseLayoutService.js', () => ({
   DEFAULT_ROW_CAPACITY: 16,
   LOCATION_RESET_ROLES: ['admin'],
   confirmAndResetLocations: vi.fn(),
-  getPalletDetailsAtLocation: vi.fn(async () => ({ data: { capacity: 12, pallets: [] } })),
+  getPalletDetailsAtLocation: vi.fn(async () => ({ data: { capacity: 12, pallets: [
+    { allocationId: 'a1', palletNo: 1, boxes: 50, weight: null, remainingBoxes: 50, remainingWeight: 500, weightEstimated: true, trackingCode: 'FR1', productName: 'เบคอน' },
+    { allocationId: 'a2', palletNo: 2, boxes: 26, weight: 156, remainingBoxes: 26, remainingWeight: 156, weightEstimated: false, trackingCode: 'FR2', productName: 'โกสต์' },
+  ] } })),
   getSectionsWithOccupancy: vi.fn(async () => ({
     data: [{
       id: 'z41', code: '41', name: 'ห้องเย็น 41', total: 3, totalCapacity: 36, used: 5, empty: 31, usedPct: 14, boxes: 1234, weight: 5678.5,
@@ -52,6 +55,18 @@ describe('dashboard zone focus', () => {
 
     fireEvent.click(screen.getByTestId('zone-summary-g1'));
     expect(dimmedCount()).toBe(0);
+  });
+
+  it('shows each pallet\'s kg and the location total in the row detail', async () => {
+    render(<MemoryRouter><WarehouseLayoutWidget /></MemoryRouter>);
+    fireEvent.click(await screen.findByTestId('layout-view-virtual'));
+    fireEvent.click(within(screen.getByTestId('virtual-section-grid')).getAllByTestId('virtual-row')[0]);
+    expect(await screen.findByTestId('pallet-weight-1')).toHaveTextContent('≈500');
+    expect(screen.getByTestId('pallet-weight-2')).toHaveTextContent('156');
+    const total = screen.getByTestId('location-modal-total-row');
+    expect(total).toHaveTextContent('76');
+    expect(total).toHaveTextContent('≈656');
+    expect(screen.getByTestId('location-modal-totals')).toHaveTextContent('รวม 76 กล่อง · ≈656 กก.');
   });
 
   it('shows the room\'s boxes, kg and space used in the side panel', async () => {
