@@ -322,3 +322,27 @@ describe('getPalletDetailsAtLocation', () => {
     expect(data[0].used).toBe(2);
   });
 });
+
+describe('remainingAllocationQuantity', () => {
+  it('uses the stored pallet weight when there is one', async () => {
+    const { remainingAllocationQuantity } = await import('../../src/services/warehouseLayoutService.js');
+    expect(remainingAllocationQuantity({ boxes: 50, weight: 500 }, { boxes: 10, weight: 100 }, { weight_per_box: 9 }))
+      .toEqual({ boxes: 40, weight: 400, weightEstimated: false });
+  });
+
+  it('derives kg from boxes × the lot\'s kg per box when the pallet has no weight', async () => {
+    const { remainingAllocationQuantity } = await import('../../src/services/warehouseLayoutService.js');
+    expect(remainingAllocationQuantity({ boxes: 50, weight: null }, { boxes: 15, weight: 0 }, { weight_per_box: 10 }))
+      .toEqual({ boxes: 35, weight: 350, weightEstimated: true });
+    // No weight_per_box: fall back to received weight / boxes.
+    expect(remainingAllocationQuantity({ boxes: 26, weight: null }, undefined, { actual_boxes: 100, actual_weight: 600 }))
+      .toEqual({ boxes: 26, weight: 156, weightEstimated: true });
+  });
+
+  it('leaves kg unknown when nothing says how heavy a box is', async () => {
+    const { remainingAllocationQuantity } = await import('../../src/services/warehouseLayoutService.js');
+    expect(remainingAllocationQuantity({ boxes: 5, weight: null }, undefined, null))
+      .toEqual({ boxes: 5, weight: null, weightEstimated: false });
+  });
+});
+

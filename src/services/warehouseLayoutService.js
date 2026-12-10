@@ -237,12 +237,31 @@ function hasRemainingAllocationStock(allocation, picked = { boxes: 0, weight: 0 
   return true;
 }
 
+// kg per box of a deposit line: the stored weight_per_box, else the line's
+// received weight over its boxes. null when neither is known.
+export function lineWeightPerBox(line) {
+  const perBox = Number(line?.weight_per_box);
+  if (Number.isFinite(perBox) && perBox > 0) return perBox;
+  const weight = Number(line?.actual_weight);
+  const boxes = Number(line?.actual_boxes);
+  return weight > 0 && boxes > 0 ? weight / boxes : null;
+}
+
 // What is still on a pallet after picks: boxes and kg, never below zero.
-// A missing quantity stays 0 rather than guessed.
-export function remainingAllocationQuantity(allocation, picked = { boxes: 0, weight: 0 }) {
-  const boxes = allocation?.boxes != null ? Math.max(0, Number(allocation.boxes) - Number(picked.boxes || 0)) : 0;
-  const weight = allocation?.weight != null ? Math.max(0, Number(allocation.weight) - Number(picked.weight || 0)) : 0;
-  return { boxes: Number.isFinite(boxes) ? boxes : 0, weight: Number.isFinite(weight) ? weight : 0 };
+// Many pallets were put away with a box count only. Their kg is then the
+// remaining boxes times the lot's kg per box, flagged weightEstimated so the
+// screen can say so. Anything still unknown stays null.
+export function remainingAllocationQuantity(allocation, picked = { boxes: 0, weight: 0 }, line = null) {
+  const boxes = allocation?.boxes != null ? Math.max(0, Number(allocation.boxes) - Number(picked?.boxes || 0)) : null;
+  if (allocation?.weight != null) {
+    const weight = Math.max(0, Number(allocation.weight) - Number(picked?.weight || 0));
+    return { boxes, weight: Number.isFinite(weight) ? weight : null, weightEstimated: false };
+  }
+  const perBox = lineWeightPerBox(line);
+  if (boxes != null && perBox != null) {
+    return { boxes, weight: Math.round(boxes * perBox * 100) / 100, weightEstimated: true };
+  }
+  return { boxes, weight: null, weightEstimated: false };
 }
 
 const PALLET_READ_ERROR_MESSAGE = 'อ่านข้อมูลพาเลทไม่ครบ ลองโหลดหน้าใหม่อีกครั้ง';
@@ -283,7 +302,7 @@ export async function getSectionsWithOccupancy() {
   // and every new "add storage" action write to it, so it always reflects
   // reality without needing the old dual tgd_stock_balances/deposit-line
   // fallback.
-  const readAllocations = () => fetchAllPages(() => supabase.from('tgd_customer_deposit_line_locations').select('id, location_id, pallet_no, boxes, weight').order('id'));
+  const readAllocations = () => fetchAllPages(() => supabase.from('tgd_customer_deposit_line_locations').select('id, location_id, pallet_no, boxes, weight, tgd_customer_deposit_request_lines(weight_per_box, actual_boxes, actual_weight)').order('id'));
   // A failed read leaves only the pages that arrived, so pallets used would
   // read too low and full rows would look free. Retry once, alongside the
   // slower picked-quantity read, then show an error rather than a total.
@@ -308,10 +327,11 @@ export async function getSectionsWithOccupancy() {
   const quantityByLocation = new Map();
   for (const a of allocations ?? []) {
     if (!a.location_id) continue;
-    const remaining = remainingAllocationQuantity(a, pickedByAllocationId.get(a.id));
+    const remaining = remainingAllocationQuantity(a, pickedByAllocationId.get(a.id), a.tgd_customer_deposit_request_lines);
     const qty = quantityByLocation.get(a.location_id) ?? { boxes: 0, weight: 0 };
-    qty.boxes += remaining.boxes;
-    qty.weight += remaining.weight;
+    qty.boxes += remaining.boxes ?? 0;
+    qty.weight += remaining.weight ?? 0;
+    if (remaining.weightEstimated && (remaining.boxes ?? 0) > 0) qty.weightEstimated = true;
     quantityByLocation.set(a.location_id, qty);
     // A pallet that is fully picked out no longer occupies a slot. Use boxes
     // when available, otherwise fall back to weight for weight-only/history
@@ -351,6 +371,8 @@ export async function getSectionsWithOccupancy() {
       // Stock still on this room's pallets (allocated minus picked).
       boxes,
       weight: Math.round(weight * 100) / 100,
+      // Part of weight came from boxes × kg per box, not a stored weight.
+      weightEstimated: locations.some((l) => quantityByLocation.get(l.id)?.weightEstimated),
       locations: locations.map((l) => ({
         ...l,
         capacity: Number(l.capacity) || 0,
@@ -383,7 +405,7 @@ export async function getPalletDetailsAtLocation(locationId) {
     .from('tgd_customer_deposit_line_locations')
     .select(`
       id, pallet_no, boxes, weight, line_id,
-      tgd_customer_deposit_request_lines(tracking_code, product_name, customer_product_code)
+      tgd_customer_deposit_request_lines(tracking_code, product_name, customer_product_code, weight_per_box, actual_boxes, actual_weight)
     `)
     .eq('location_id', locationId)
     .order('pallet_no', { ascending: true });
@@ -396,8 +418,7 @@ export async function getPalletDetailsAtLocation(locationId) {
   const pallets = (allocations ?? [])
     .map((a) => {
       const picked = pickedByAllocationId.get(a.id) ?? { boxes: 0, weight: 0 };
-      const remainingBoxes = a.boxes != null ? Math.max(0, Number(a.boxes) - picked.boxes) : null;
-      const remainingWeight = a.weight != null ? Math.max(0, Number(a.weight) - picked.weight) : null;
+      const { boxes: remainingBoxes, weight: remainingWeight, weightEstimated } = remainingAllocationQuantity(a, picked, a.tgd_customer_deposit_request_lines);
       return {
         allocationId: a.id,
         palletNo: a.pallet_no,
@@ -405,6 +426,7 @@ export async function getPalletDetailsAtLocation(locationId) {
         weight: a.weight,
         remainingBoxes,
         remainingWeight,
+        weightEstimated,
         lineId: a.line_id,
         trackingCode: a.tgd_customer_deposit_request_lines?.tracking_code ?? null,
         productName: a.tgd_customer_deposit_request_lines?.product_name ?? null,

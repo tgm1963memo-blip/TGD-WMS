@@ -21,6 +21,11 @@ function formatQty(n) {
   return Number(n || 0).toLocaleString('th-TH', { maximumFractionDigits: 2 });
 }
 
+// Room kg, with ≈ when part of it is boxes × kg per box.
+function formatRoomWeight(sec) {
+  return `${sec?.weightEstimated ? '≈' : ''}${formatQty(sec?.weight)}`;
+}
+
 // Rows inside a zone get the zone's colour as a left edge and tint, and the
 // zone name in their tooltip.
 function zoneEdgeStyle(group) {
@@ -512,6 +517,14 @@ export function WarehouseLayoutWidget() {
     ])).sort((a, b) => a - b);
   }, [pallets, palletCapacity]);
 
+  // Totals for the stock modal's footer and header line.
+  const modalTotals = useMemo(() => ({
+    boxes: pallets.reduce((sum, p) => sum + (Number(p.remainingBoxes) || 0), 0),
+    weight: Math.round(pallets.reduce((sum, p) => sum + (Number(p.remainingWeight ?? p.weight) || 0), 0) * 100) / 100,
+    hasEstimate: pallets.some((p) => p.weightEstimated),
+    hasUnknownWeight: pallets.some((p) => (p.remainingWeight ?? p.weight) == null),
+  }), [pallets]);
+
   if (loading && sections.length === 0 && !loadError) {
     return (
       <div style={{ padding: 40, textAlign: 'center', color: 'var(--color-text-subtle)' }}>กำลังโหลดผังคลัง...</div>
@@ -670,7 +683,7 @@ export function WarehouseLayoutWidget() {
             <span style={{ fontWeight: 700, fontSize: 18, color: 'var(--color-text-strong)' }}>{selected.name}</span>
             <span data-testid="section-stock-totals" style={{ display: 'flex', alignItems: 'baseline', gap: 12, flexWrap: 'wrap', fontSize: 13, color: 'var(--color-text-muted)', fontVariantNumeric: 'tabular-nums' }}>
               <span><strong style={{ color: 'var(--color-text-strong)' }}>{formatQty(selected.boxes)}</strong> กล่อง</span>
-              <span><strong style={{ color: 'var(--color-text-strong)' }}>{formatQty(selected.weight)}</strong> กก.</span>
+              <span><strong style={{ color: 'var(--color-text-strong)' }}>{formatRoomWeight(selected)}</strong> กก.</span>
               <span title={`${selected.used} จาก ${selected.totalCapacity} pallet`}>
                 ใช้พื้นที่ <strong style={{ color: pctColor(selected.usedPct) }}>{selected.usedPct}%</strong> ({selected.used}/{selected.totalCapacity} pallet)
               </span>
@@ -789,7 +802,7 @@ export function WarehouseLayoutWidget() {
         >
           {[
             { value: formatQty(selected.boxes), label: 'กล่อง' },
-            { value: formatQty(selected.weight), label: 'กก.' },
+            { value: formatRoomWeight(selected), label: 'กก.' },
             { value: `${selected.usedPct}%`, label: 'ใช้พื้นที่' },
           ].map((item) => (
             <div key={item.label} style={{ padding: '8px 4px', borderRadius: 8, background: 'rgba(255,255,255,0.08)', minWidth: 0 }}>
@@ -822,7 +835,7 @@ export function WarehouseLayoutWidget() {
                 </div>
               </div>
               <div data-testid={`section-summary-qty-${sec.code}`} style={{ fontSize: 11, opacity: 0.75, marginTop: 2, fontVariantNumeric: 'tabular-nums' }}>
-                {formatQty(sec.boxes)} กล่อง · {formatQty(sec.weight)} กก. · {sec.used}/{sec.totalCapacity} pallet
+                {formatQty(sec.boxes)} กล่อง · {formatRoomWeight(sec)} กก. · {sec.used}/{sec.totalCapacity} pallet
               </div>
             </div>
           ))}
@@ -873,6 +886,12 @@ export function WarehouseLayoutWidget() {
                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, marginBottom: 12 }}>
                   <div style={{ fontSize: 12.5, color: 'var(--color-text-muted)' }}>
                     ใช้ไป {new Set(pallets.map((p) => p.palletNo)).size}/{palletCapacity} pallet
+                    {pallets.length > 0 ? (
+                      <span data-testid="location-modal-totals">
+                        {' · '}รวม <strong style={{ color: 'var(--color-text-strong)' }}>{formatQty(modalTotals.boxes)}</strong> กล่อง
+                        {' · '}<strong style={{ color: 'var(--color-text-strong)' }}>{modalTotals.hasEstimate ? '≈' : ''}{formatQty(modalTotals.weight)}</strong> กก.
+                      </span>
+                    ) : null}
                   </div>
                   <div style={{ display: 'flex', gap: 8 }}>
                   {pallets.length > 0 ? (
@@ -907,8 +926,8 @@ export function WarehouseLayoutWidget() {
                   <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12.5 }}>
                     <thead>
                       <tr>
-                        {['Pallet', 'รหัสติดตาม', 'สินค้า', 'จำนวน'].map((h) => (
-                          <th key={h} style={{ textAlign: 'left', fontSize: 10.5, textTransform: 'uppercase', letterSpacing: '0.04em', color: 'var(--color-text-subtle)', padding: '6px 8px', borderBottom: '1px solid var(--color-border-subtle)' }}>{h}</th>
+                        {['Pallet', 'รหัสติดตาม', 'สินค้า', 'กล่อง', 'กก.'].map((h, i) => (
+                          <th key={h} style={{ textAlign: i >= 3 ? 'right' : 'left', whiteSpace: 'nowrap', fontSize: 10.5, textTransform: 'uppercase', letterSpacing: '0.04em', color: 'var(--color-text-subtle)', padding: '6px 8px', borderBottom: '1px solid var(--color-border-subtle)' }}>{h}</th>
                         ))}
                       </tr>
                     </thead>
@@ -928,24 +947,42 @@ export function WarehouseLayoutWidget() {
                               <>
                                 <td style={{ padding: 8, borderBottom: '1px solid var(--color-border-subtle)' }}>{items.map((p) => p.trackingCode ?? '-').join(', ')}</td>
                                 <td style={{ padding: 8, borderBottom: '1px solid var(--color-border-subtle)' }}>{items.map((p) => p.productName ?? p.customerProductCode ?? '-').join(', ')}</td>
-                                <td style={{ padding: 8, borderBottom: '1px solid var(--color-border-subtle)' }}>
+                                <td style={{ padding: 8, borderBottom: '1px solid var(--color-border-subtle)', textAlign: 'right', whiteSpace: 'nowrap', fontVariantNumeric: 'tabular-nums' }}>
+                                  {items.map((p) => (p.remainingBoxes != null ? formatQty(p.remainingBoxes) : '-')).join(' + ')}
+                                </td>
+                                <td data-testid={`pallet-weight-${palletNo}`} style={{ padding: 8, borderBottom: '1px solid var(--color-border-subtle)', textAlign: 'right', whiteSpace: 'nowrap', fontVariantNumeric: 'tabular-nums' }}>
                                   {items.map((p) => {
-                                    const boxText = p.remainingBoxes != null ? `${p.remainingBoxes} กล่อง` : null;
                                     const weightValue = p.remainingWeight ?? p.weight;
-                                    const weightText = weightValue != null ? `${weightValue} กก.` : null;
-                                    return boxText && weightText ? `${boxText} · ${weightText}` : (boxText ?? weightText ?? '-');
+                                    if (weightValue == null) return '-';
+                                    return `${p.weightEstimated ? '≈' : ''}${formatQty(weightValue)}`;
                                   }).join(' + ')}
                                 </td>
                               </>
                             ) : (
-                              <td colSpan={3} style={{ padding: 8, borderBottom: '1px solid var(--color-border-subtle)', color: 'var(--color-border-strong)', fontStyle: 'italic' }}>— ว่าง —</td>
+                              <td colSpan={4} style={{ padding: 8, borderBottom: '1px solid var(--color-border-subtle)', color: 'var(--color-border-strong)', fontStyle: 'italic' }}>— ว่าง —</td>
                             )}
                           </tr>
                         );
                       })}
                     </tbody>
+                    {pallets.length > 0 ? (
+                      <tfoot>
+                        <tr data-testid="location-modal-total-row" style={{ fontWeight: 700 }}>
+                          <td colSpan={3} style={{ padding: 8, borderTop: '2px solid var(--color-border)' }}>รวม</td>
+                          <td style={{ padding: 8, borderTop: '2px solid var(--color-border)', textAlign: 'right', whiteSpace: 'nowrap', fontVariantNumeric: 'tabular-nums' }}>{formatQty(modalTotals.boxes)}</td>
+                          <td style={{ padding: 8, borderTop: '2px solid var(--color-border)', textAlign: 'right', whiteSpace: 'nowrap', fontVariantNumeric: 'tabular-nums' }}>{modalTotals.hasEstimate ? '≈' : ''}{formatQty(modalTotals.weight)}</td>
+                        </tr>
+                      </tfoot>
+                    ) : null}
                   </table>
                 </div>
+                {modalTotals.hasEstimate || modalTotals.hasUnknownWeight ? (
+                  <div style={{ fontSize: 11.5, color: 'var(--color-text-subtle)', marginTop: 8 }}>
+                    {modalTotals.hasEstimate ? '≈ คำนวณจากจำนวนกล่อง × น้ำหนักต่อกล่องของ lot เพราะตอนวางพาเลทไม่ได้บันทึกน้ำหนัก' : ''}
+                    {modalTotals.hasEstimate && modalTotals.hasUnknownWeight ? ' · ' : ''}
+                    {modalTotals.hasUnknownWeight ? '- ไม่มีข้อมูลน้ำหนัก ไม่นับในยอดรวม' : ''}
+                  </div>
+                ) : null}
               </>
             )}
         </Modal>
