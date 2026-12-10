@@ -34,6 +34,8 @@ describe('computeUnlocatedStock', () => {
     expect(result.lots).toBe(2); // C is fully placed
     expect(result.boxes).toBe(15 + 40);
     expect(result.totalBoxes).toBe(200);
+    expect(result.weight).toBe(550);
+    expect(result.totalWeight).toBe(2000);
     expect(result.pct).toBe(27.5);
     expect(result.items.map((i) => [i.trackingCode, i.unlocatedBoxes, i.linePct])).toEqual([
       ['A', 15, 100],

@@ -272,4 +272,53 @@ describe('getPalletDetailsAtLocation', () => {
       trackingCode: 'TRK-2',
     });
   });
+
+  it('sums the boxes and kg still on each room\'s pallets after picks', async () => {
+    vi.resetModules();
+    vi.doMock('../../src/services/supabaseClient.js', () => ({
+      supabase: {
+        from: (table) => {
+          if (table === 'tgd_zones') {
+            return chainableSelect({
+              data: [{
+                id: 'zone-1', zone_code: '41', zone_name: 'ห้องเย็น 41', is_active: true,
+                tgd_rooms: [{ id: 'room-1', tgd_locations: [
+                  { id: 'loc-1', location_code: '41-L-01', capacity: 12 },
+                  { id: 'loc-2', location_code: '41-L-02', capacity: 12 },
+                ] }],
+              }],
+              error: null,
+            });
+          }
+          if (table === 'tgd_customer_deposit_line_locations') {
+            return chainableSelect({
+              data: [
+                { id: 'a1', location_id: 'loc-1', pallet_no: 1, boxes: 40, weight: 400.5 },
+                { id: 'a2', location_id: 'loc-2', pallet_no: 1, boxes: 30, weight: 300 },
+                { id: 'a3', location_id: 'loc-2', pallet_no: 2, boxes: 10, weight: 100 },
+              ],
+              error: null,
+            });
+          }
+          if (table === 'tgd_deposit_line_location_picked') {
+            return chainableSelect({
+              data: [
+                { allocation_id: 'a2', picked_boxes: 5, picked_weight: 50 },
+                { allocation_id: 'a3', picked_boxes: 10, picked_weight: 100 },
+              ],
+              error: null,
+            });
+          }
+          return chainableSelect({ data: [], error: null });
+        },
+      },
+    }));
+    const { getSectionsWithOccupancy } = await import('../../src/services/warehouseLayoutService.js');
+
+    const { data } = await getSectionsWithOccupancy();
+
+    expect(data[0].boxes).toBe(40 + 25);
+    expect(data[0].weight).toBe(650.5);
+    expect(data[0].used).toBe(2);
+  });
 });

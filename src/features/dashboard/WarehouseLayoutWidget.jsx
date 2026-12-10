@@ -17,6 +17,10 @@ import { parseLocationCode, formatRowLabel, isAisleSide } from '../../utils/loca
 import { UnlocatedStockCard } from './UnlocatedStockCard.jsx';
 import { findLocationGroup, rowDisplayLabel, zoneColor } from '../../utils/locationGroupUtils.js';
 
+function formatQty(n) {
+  return Number(n || 0).toLocaleString('th-TH', { maximumFractionDigits: 2 });
+}
+
 // Rows inside a zone get the zone's colour as a left edge and tint, and the
 // zone name in their tooltip.
 function zoneEdgeStyle(group) {
@@ -662,7 +666,16 @@ export function WarehouseLayoutWidget() {
 
         {/* Date + legend */}
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 12 }}>
-          <span style={{ fontWeight: 700, fontSize: 18, color: 'var(--color-text-strong)' }}>{selected.name}</span>
+          <div style={{ display: 'flex', alignItems: 'baseline', gap: 14, flexWrap: 'wrap', minWidth: 0 }}>
+            <span style={{ fontWeight: 700, fontSize: 18, color: 'var(--color-text-strong)' }}>{selected.name}</span>
+            <span data-testid="section-stock-totals" style={{ display: 'flex', alignItems: 'baseline', gap: 12, flexWrap: 'wrap', fontSize: 13, color: 'var(--color-text-muted)', fontVariantNumeric: 'tabular-nums' }}>
+              <span><strong style={{ color: 'var(--color-text-strong)' }}>{formatQty(selected.boxes)}</strong> กล่อง</span>
+              <span><strong style={{ color: 'var(--color-text-strong)' }}>{formatQty(selected.weight)}</strong> กก.</span>
+              <span title={`${selected.used} จาก ${selected.totalCapacity} pallet`}>
+                ใช้พื้นที่ <strong style={{ color: pctColor(selected.usedPct) }}>{selected.usedPct}%</strong> ({selected.used}/{selected.totalCapacity} pallet)
+              </span>
+            </span>
+          </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 16 }}>
             <span style={{ fontSize: 12, color: 'var(--color-text-subtle)' }}>
               {new Date().toLocaleDateString('th-TH', { day: 'numeric', month: 'short', year: '2-digit' })}
@@ -776,16 +789,21 @@ export function WarehouseLayoutWidget() {
           {sections.slice(0, 6).map((sec) => (
             <div key={sec.id}
               onClick={() => setSelectedId(sec.id)}
-              style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 10, cursor: 'pointer' }}
+              style={{ marginBottom: 10, cursor: 'pointer', opacity: sec.id === selected.id ? 1 : 0.75 }}
             >
-              <div style={{ fontSize: 12, flex: 1, opacity: sec.id === selected.id ? 1 : 0.75, fontWeight: sec.id === selected.id ? 700 : 400 }}>
-                {sec.code}
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                <div style={{ fontSize: 12, flex: 1, fontWeight: sec.id === selected.id ? 700 : 400 }}>
+                  {sec.code}
+                </div>
+                <div style={{ width: 60, height: 4, background: 'rgba(255,255,255,0.2)', borderRadius: 4, overflow: 'hidden' }}>
+                  <div style={{ height: '100%', width: `${sec.usedPct}%`, background: sec.usedPct >= 80 ? '#ef4444' : '#d4af37', borderRadius: 4 }} />
+                </div>
+                <div style={{ fontSize: 12, fontWeight: 700, minWidth: 48, textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>
+                  {sec.usedPct}%
+                </div>
               </div>
-              <div style={{ width: 60, height: 4, background: 'rgba(255,255,255,0.2)', borderRadius: 4, overflow: 'hidden' }}>
-                <div style={{ height: '100%', width: `${sec.usedPct}%`, background: sec.usedPct >= 80 ? '#ef4444' : '#d4af37', borderRadius: 4 }} />
-              </div>
-              <div style={{ fontSize: 12, fontWeight: 700, width: 30, textAlign: 'right', opacity: sec.id === selected.id ? 1 : 0.75 }}>
-                {sec.usedPct}%
+              <div data-testid={`section-summary-qty-${sec.code}`} style={{ fontSize: 11, opacity: 0.75, marginTop: 2, fontVariantNumeric: 'tabular-nums' }}>
+                {formatQty(sec.boxes)} กล่อง · {formatQty(sec.weight)} กก. · {sec.used}/{sec.totalCapacity} pallet
               </div>
             </div>
           ))}

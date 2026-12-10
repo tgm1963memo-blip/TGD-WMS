@@ -237,6 +237,14 @@ function hasRemainingAllocationStock(allocation, picked = { boxes: 0, weight: 0 
   return true;
 }
 
+// What is still on a pallet after picks: boxes and kg, never below zero.
+// A missing quantity stays 0 rather than guessed.
+export function remainingAllocationQuantity(allocation, picked = { boxes: 0, weight: 0 }) {
+  const boxes = allocation?.boxes != null ? Math.max(0, Number(allocation.boxes) - Number(picked.boxes || 0)) : 0;
+  const weight = allocation?.weight != null ? Math.max(0, Number(allocation.weight) - Number(picked.weight || 0)) : 0;
+  return { boxes: Number.isFinite(boxes) ? boxes : 0, weight: Number.isFinite(weight) ? weight : 0 };
+}
+
 const PALLET_READ_ERROR_MESSAGE = 'อ่านข้อมูลพาเลทไม่ครบ ลองโหลดหน้าใหม่อีกครั้ง';
 
 export async function getSectionsWithOccupancy() {
@@ -297,8 +305,14 @@ export async function getSectionsWithOccupancy() {
   // two. Confirmed real gap: a row with e.g. 3 tracking codes crammed onto
   // 1 pallet showed as "3/12 used" on the dashboard instead of "1/12".
   const activePalletsByLocation = new Map();
+  const quantityByLocation = new Map();
   for (const a of allocations ?? []) {
     if (!a.location_id) continue;
+    const remaining = remainingAllocationQuantity(a, pickedByAllocationId.get(a.id));
+    const qty = quantityByLocation.get(a.location_id) ?? { boxes: 0, weight: 0 };
+    qty.boxes += remaining.boxes;
+    qty.weight += remaining.weight;
+    quantityByLocation.set(a.location_id, qty);
     // A pallet that is fully picked out no longer occupies a slot. Use boxes
     // when available, otherwise fall back to weight for weight-only/history
     // rows before treating an unknown quantity as still occupied.
@@ -318,6 +332,8 @@ export async function getSectionsWithOccupancy() {
     const total = locations.length;
     const totalCapacity = locations.reduce((sum, l) => sum + (Number(l.capacity) || 0), 0);
     const used = locations.reduce((sum, l) => sum + (usedCountMap.get(l.id) ?? 0), 0);
+    const boxes = locations.reduce((sum, l) => sum + (quantityByLocation.get(l.id)?.boxes ?? 0), 0);
+    const weight = locations.reduce((sum, l) => sum + (quantityByLocation.get(l.id)?.weight ?? 0), 0);
     const gridInfo = analyzeLocations(locations);
     return {
       id: zone.id,
@@ -332,6 +348,9 @@ export async function getSectionsWithOccupancy() {
       used,
       empty: Math.max(0, totalCapacity - used),
       usedPct: totalCapacity > 0 ? Number(((used / totalCapacity) * 100).toFixed(2)) : 0,
+      // Stock still on this room's pallets (allocated minus picked).
+      boxes,
+      weight: Math.round(weight * 100) / 100,
       locations: locations.map((l) => ({
         ...l,
         capacity: Number(l.capacity) || 0,

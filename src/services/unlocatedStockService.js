@@ -33,6 +33,7 @@ export function computeUnlocatedStock({ lines = [], allocations = [], customersB
   }
 
   let totalBoxes = 0;
+  let totalWeight = 0;
   let boxes = 0;
   let weight = 0;
   const items = [];
@@ -42,6 +43,7 @@ export function computeUnlocatedStock({ lines = [], allocations = [], customersB
     const inStockWeight = toNumber(line.actual_weight);
     if (inStockBoxes <= 0 && inStockWeight <= 0) continue;
     totalBoxes += inStockBoxes;
+    totalWeight += inStockWeight;
 
     const allocated = allocatedByLine.get(line.id) ?? { boxes: 0, weight: 0 };
     const rawBoxes = toNumber(line.raw_actual_boxes ?? line.actual_boxes);
@@ -87,6 +89,7 @@ export function computeUnlocatedStock({ lines = [], allocations = [], customersB
     boxes,
     weight: round2(weight),
     totalBoxes,
+    totalWeight: round2(totalWeight),
     pct: totalBoxes > 0 ? round2((boxes / totalBoxes) * 100) : 0,
     items,
   };
