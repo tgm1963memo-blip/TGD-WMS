@@ -386,3 +386,28 @@ export async function undoLocationCountAdjustment(adjustmentId, actorProfileId =
   });
   return { data: data ?? null, error };
 }
+
+// ── Put every lot where the latest count found it ("ใส่ Location ตามผลนับล่าสุด")
+// Across all count sessions at once; each row's latest count decides what
+// sits on it. Same rules as above: only pallet allocations change. See
+// supabase/migrations/20261211100000_location_sync_from_latest_count.sql.
+
+// { items: [{ deposit_line_id, status, reason, trimmed, current, targets, ... }], history: [...] }
+// status: READY | SAME | CHANGED | MANUAL
+export async function getLatestCountLocationSyncPlan() {
+  if (!supabase) return missingSupabaseClientResult();
+  const { data, error } = await supabase.rpc('tgd_location_sync_latest_plan');
+  return { data: data ?? null, error };
+}
+
+// -> { adjustment: { id, adjustment_no } | null, applied, skipped, skipped_items }
+// Undo with undoLocationCountAdjustment(adjustment.id).
+export async function applyLatestCountLocationSync(depositLineIds, reason, actorProfileId = null) {
+  if (!supabase) return missingSupabaseClientResult();
+  const { data, error } = await supabase.rpc('tgd_apply_location_sync_latest', {
+    p_deposit_line_ids: depositLineIds,
+    p_reason: reason,
+    p_actor_profile_id: actorProfileId,
+  });
+  return { data: data ?? null, error };
+}

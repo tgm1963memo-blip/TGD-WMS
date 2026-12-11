@@ -2,7 +2,7 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import { MemoryRouter } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-const mocks = vi.hoisted(() => ({ sessions: vi.fn(), lines: vi.fn(), status: vi.fn(), photos: vi.fn(), download: vi.fn(), search: vi.fn(), invites: vi.fn(), createInvite: vi.fn(), locations: vi.fn(), plan: vi.fn(), role: 'warehouse_manager' }));
+const mocks = vi.hoisted(() => ({ sessions: vi.fn(), lines: vi.fn(), status: vi.fn(), photos: vi.fn(), download: vi.fn(), search: vi.fn(), invites: vi.fn(), createInvite: vi.fn(), locations: vi.fn(), plan: vi.fn(), syncPlan: vi.fn(), role: 'warehouse_manager' }));
 vi.mock('../../src/features/auth/UserRoleProvider.jsx', () => ({ useUserRole: () => ({ role: mocks.role }) }));
 vi.mock('../../src/services/locationCountService.js', async (importOriginal) => ({
   ...await importOriginal(),
@@ -13,6 +13,7 @@ vi.mock('../../src/services/locationCountService.js', async (importOriginal) => 
   listLocationCountInvites: mocks.invites,
   createLocationCountInvite: mocks.createInvite,
   getLocationCountAdjustPlan: mocks.plan,
+  getLatestCountLocationSyncPlan: mocks.syncPlan,
 }));
 vi.mock('../../src/services/warehouseLayoutService.js', () => ({ getActiveLocations: mocks.locations }));
 vi.mock('../../src/services/customerProductCatalogService.js', () => ({ listCustomerProducts: vi.fn().mockResolvedValue({ data: [] }) }));
@@ -230,6 +231,23 @@ describe('StockCountReviewPage', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'ดูผล' }));
     await screen.findByText('Bacon');
     expect(screen.queryByTestId('stock-count-open-adjust')).toBeNull();
+    mocks.role = 'warehouse_manager';
+  });
+
+  it('opens "put lots where the latest count found them" from the session list, for a reviewer only', async () => {
+    mocks.syncPlan.mockResolvedValue({ data: { items: [], history: [] }, error: null });
+    const { unmount } = render(<MemoryRouter><StockCountReviewPage /></MemoryRouter>);
+    fireEvent.click(await screen.findByTestId('stock-count-open-sync'));
+    expect(await screen.findByTestId('stock-count-sync-view')).toBeInTheDocument();
+    expect(mocks.syncPlan).toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: /รายการรอบนับ/ }));
+    expect(await screen.findByTestId('stock-count-session-table')).toBeInTheDocument();
+    unmount();
+
+    mocks.role = 'warehouse_staff';
+    render(<MemoryRouter><StockCountReviewPage /></MemoryRouter>);
+    await screen.findByTestId('stock-count-session-table');
+    expect(screen.queryByTestId('stock-count-open-sync')).toBeNull();
     mocks.role = 'warehouse_manager';
   });
 });
