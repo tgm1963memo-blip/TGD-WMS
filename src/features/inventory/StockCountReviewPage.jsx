@@ -30,6 +30,7 @@ import { getActiveLocations } from '../../services/warehouseLayoutService.js';
 import { StockCountInviteSheet } from '../handheld/StockCountInviteSheet.jsx';
 import { StockCountFullReport } from './StockCountFullReport.jsx';
 import { StockCountAdjustView } from './StockCountAdjustView.jsx';
+import { StockCountSyncLatestView } from './StockCountSyncLatestView.jsx';
 import { StockCountBulkCorrectSheet, StockCountCorrectLineSheet } from './StockCountCorrectLineSheet.jsx';
 import { downloadExcelWorkbookMultiSheet } from '../../utils/excelFileUtils.js';
 import { formatFixed2, round2 } from '../../utils/numberFormat.js';
@@ -236,6 +237,8 @@ export function StockCountReviewPage() {
   // 'lines' = what was counted; 'full' = whole warehouse incl. not counted / no location;
   // 'adjust' = fix pallets to the count.
   const [view, setView] = useState('lines');
+  // "ใส่ Location ตามผลนับล่าสุด" across all sessions, opened from the session list.
+  const [syncOpen, setSyncOpen] = useState(false);
   const [locations, setLocations] = useState([]);
   const canInvite = COUNT_STAFF_ROLES.includes(role);
 
@@ -407,8 +410,18 @@ export function StockCountReviewPage() {
       <PageHeader title="นับสต็อก" description="ผลการนับสต็อกจากศูนย์สแกน — ระบบไม่ปรับยอดเอง กด ปรับยอดตามผลนับ เพื่อแก้พาเลทตามที่นับได้ (หรือแก้เองที่ ยอดคงเหลือ → จัดการ Location)" />
       {error && <div className="banner banner-danger" role="alert" style={{ marginBottom: 16 }}>{error}</div>}
 
-      {!selected ? (
+      {!selected && syncOpen ? (
+        <StockCountSyncLatestView onBack={() => setSyncOpen(false)} />
+      ) : !selected ? (
         loading ? <LoadingState /> : (
+          <>
+          {canAdjust && (
+            <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: 12 }}>
+              <button type="button" className="btn btn-primary btn-sm" onClick={() => setSyncOpen(true)} data-testid="stock-count-open-sync">
+                <IconLabel icon={SlidersHorizontal} size={14} gap={6}>ใส่ Location ตามผลนับล่าสุด (ทั้งหมด)</IconLabel>
+              </button>
+            </div>
+          )}
           <div className="table-wrapper">
             <table className="data-table" data-testid="stock-count-session-table">
               <thead>
@@ -435,6 +448,7 @@ export function StockCountReviewPage() {
               </tbody>
             </table>
           </div>
+          </>
         )
       ) : (
         <>
