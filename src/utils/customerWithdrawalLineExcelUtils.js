@@ -2,6 +2,7 @@ import * as XLSX from 'xlsx';
 import { downloadExcelRows, downloadExcelWorkbook, readExcelFile } from './excelFileUtils.js';
 import { normalizeCatalogBarcode } from './customerProductExcelUtils.js';
 import { round2 } from './numberFormat.js';
+import { computeLotRemainingAfterWithdrawal } from './withdrawalLotRemaining.js';
 import {
   getMatchedDepositLine,
   getProductMatchedDepositLines,
@@ -329,9 +330,13 @@ const WITHDRAWAL_DOCUMENT_LINE_HEADERS = [
 function buildWithdrawalLineRowsAndTotal(lines) {
   let totalBoxes = 0;
   let totalWeight = 0;
+  // Same after-this-document balance the printed document shows; the raw
+  // lot_remaining_* fields are the balance before this document.
+  const remainingByLine = computeLotRemainingAfterWithdrawal(lines);
 
   const lineRows = lines.map((line, idx) => {
     const qty = confirmedWithdrawalQty(line);
+    const remaining = remainingByLine[idx];
     if (qty.boxes != null) totalBoxes += Number(qty.boxes) || 0;
     if (qty.weight != null) totalWeight += Number(qty.weight) || 0;
     return [
@@ -345,8 +350,8 @@ function buildWithdrawalLineRowsAndTotal(lines) {
       fmtExcelDate(line.exp_date),
       qty.weight ?? '-',
       qty.boxes ?? '-',
-      line.lot_remaining_boxes ?? '-',
-      line.lot_remaining_weight ?? '-',
+      remaining.boxes ?? '-',
+      remaining.weight ?? '-',
       [line.note, line.admin_note].filter(Boolean).join(' / ') || '-',
     ];
   });
