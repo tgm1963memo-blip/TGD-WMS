@@ -123,7 +123,39 @@ export function resolveLotTemperatureType(catalogTemperatureType, lotTemperature
 // computeStorageInvoiceLines uses this to prorate the chargeable weight
 // down from the date of each partial withdrawal onward, instead of only
 // zeroing out a line once it's 100% withdrawn.
-function buildWithdrawalEventsByLine(depositLines, withdrawalLines) {
+// Each COMPLETED withdrawal's real COMPLETED transition date (same resolver
+// the Movement Ledger uses), with NO fallback -- a request with no such
+// event is simply absent, so callers can tell "really dispatched on" apart
+// from "planned for" (requested_dispatch_date).
+function resolveWithdrawalCompletedDates(withdrawals) {
+  return resolveDocumentConfirmedDates(
+    withdrawals.map((req) => ({ id: req.id, fallbackDate: null })),
+    'CUSTOMER_WITHDRAWAL_REQUEST',
+    'COMPLETED',
+  );
+}
+
+// Per-request dispatch date for request-level fees (handling-out, thaw, ร.3,
+// OT): the real COMPLETED date, else requested_dispatch_date.
+function withDispatchFallback(withdrawals, completedDateById) {
+  const result = new Map();
+  for (const req of withdrawals) {
+    result.set(req.id, completedDateById.get(req.id) ?? req.requested_dispatch_date ?? null);
+  }
+  return result;
+}
+
+function withdrawalLinesWithDates(req, completedDateById) {
+  const completedDate = completedDateById.get(req.id) ?? null;
+  return (req.tgd_customer_withdrawal_request_lines ?? []).map((line) => ({
+    ...line,
+    customer_id: req.customer_id,
+    dispatch_completed_date: completedDate,
+    dispatch_fallback_date: req.requested_dispatch_date ?? null,
+  }));
+}
+
+export function buildWithdrawalEventsByLine(depositLines, withdrawalLines) {
   const depositById = new Map(depositLines.map((dl) => [dl.id, dl]));
   const depositByTrackingCode = new Map();
   for (const dl of depositLines) {
@@ -140,16 +172,19 @@ function buildWithdrawalEventsByLine(depositLines, withdrawalLines) {
     }
     if (matchedId == null) continue;
     const bucket = eventsByLine.get(matchedId) ?? [];
-    // dispatch_fallback_date (attached per-line by the caller, resolved from
-    // the real COMPLETED transition timestamp, falling back to
-    // requested_dispatch_date) covers the case where this specific line
-    // never recorded its own picked_at -- previously this fell back to
-    // wl.requested_dispatch_date directly, a field that was never actually
-    // present on the line object (it only exists on the parent withdrawal
-    // REQUEST), so a withdrawal line with no picked_at silently got date:
-    // null here, which computeStorageInvoiceLines' event filter then drops
-    // entirely -- the deposit line kept being billed as if never withdrawn.
-    const date = wl.picked_at ?? wl.dispatch_fallback_date ?? null;
+    // The date goods LEFT storage = the withdrawal's real COMPLETED
+    // (dispatch-confirmed) transition date, the same date the Movement
+    // Ledger's DISPATCH row and the handling-out/thaw/ร.3/OT fees already
+    // use. picked_at (the pick-scan moment) is often the day BEFORE dispatch
+    // is confirmed; using it first ended storage one day early, which drops
+    // a whole cycle whenever the real dispatch lands on a cycle's first day.
+    // Confirmed real gap: TGM Nov 2026 BID storage 2,854.73 (FG) + 1,516.57
+    // (RM) THB short of the accountant's Ledger-based statement.
+    // Fallback order when no COMPLETED event exists: picked_at, then the
+    // request's requested_dispatch_date (dispatch_fallback_date) -- both
+    // attached per-line by the caller. A line with no date at all is dropped
+    // by computeStorageInvoiceLines' event filter (billed as never withdrawn).
+    const date = wl.dispatch_completed_date ?? wl.picked_at ?? wl.dispatch_fallback_date ?? null;
     bucket.push({ weight: Number(wl.picked_weight ?? 0), date: date ? String(date).split('T')[0] : null });
     eventsByLine.set(matchedId, bucket);
   }
@@ -216,7 +251,7 @@ async function fetchRateEngineInputs({ customerId }) {
   // last_action_at/expected_arrival_date (deposit) or
   // requested_dispatch_date (withdrawal) only when no such event was ever
   // recorded.
-  const [receiptDateByRequestId, dispatchDateByRequestId] = await Promise.all([
+  const [receiptDateByRequestId, dispatchCompletedDateByRequestId] = await Promise.all([
     resolveDocumentConfirmedDates(
       (depositResult.data ?? []).map((req) => ({
         id: req.id,
@@ -225,12 +260,9 @@ async function fetchRateEngineInputs({ customerId }) {
       'CUSTOMER_DEPOSIT_REQUEST',
       'RECEIVED_CONFIRMED',
     ),
-    resolveDocumentConfirmedDates(
-      (withdrawalResult.data ?? []).map((req) => ({ id: req.id, fallbackDate: req.requested_dispatch_date ?? null })),
-      'CUSTOMER_WITHDRAWAL_REQUEST',
-      'COMPLETED',
-    ),
+    resolveWithdrawalCompletedDates(withdrawalResult.data ?? []),
   ]);
+  const dispatchDateByRequestId = withDispatchFallback(withdrawalResult.data ?? [], dispatchCompletedDateByRequestId);
 
   // Nov 2026+: a deposit's storage cycle and its per-document fees
   // (handling-in, ร.3, aux services) all date from the physical receipt —
@@ -264,10 +296,7 @@ async function fetchRateEngineInputs({ customerId }) {
   const withdrawalRequestIds = [];
   for (const req of (withdrawalResult.data ?? [])) {
     withdrawalRequestIds.push(req.id);
-    const dispatchFallbackDate = dispatchDateByRequestId.get(req.id) ?? null;
-    for (const line of (req.tgd_customer_withdrawal_request_lines ?? [])) {
-      rawWithdrawalLines.push({ ...line, customer_id: req.customer_id, dispatch_fallback_date: dispatchFallbackDate });
-    }
+    rawWithdrawalLines.push(...withdrawalLinesWithDates(req, dispatchCompletedDateByRequestId));
   }
 
   const withdrawalEventsByLine = buildWithdrawalEventsByLine(rawDepositLines, rawWithdrawalLines);
@@ -555,7 +584,7 @@ export async function getMonthlyStorageRevenueSummary({ monthsBack = 6 } = {}) {
   // alone can silently mis-anchor a lot's billing cycle) -- this KPI reuses
   // the exact same proration engine, so it should agree with what an actual
   // invoice draft would compute rather than drifting from it.
-  const [receiptDateByRequestId, dispatchDateByRequestId] = await Promise.all([
+  const [receiptDateByRequestId, dispatchCompletedDateByRequestId] = await Promise.all([
     resolveDocumentConfirmedDates(
       (depositResult.data ?? []).map((req) => ({
         id: req.id,
@@ -564,11 +593,7 @@ export async function getMonthlyStorageRevenueSummary({ monthsBack = 6 } = {}) {
       'CUSTOMER_DEPOSIT_REQUEST',
       'RECEIVED_CONFIRMED',
     ),
-    resolveDocumentConfirmedDates(
-      (withdrawalResult.data ?? []).map((req) => ({ id: req.id, fallbackDate: req.requested_dispatch_date ?? null })),
-      'CUSTOMER_WITHDRAWAL_REQUEST',
-      'COMPLETED',
-    ),
+    resolveWithdrawalCompletedDates(withdrawalResult.data ?? []),
   ]);
 
   const rawDepositLines = [];
@@ -584,10 +609,7 @@ export async function getMonthlyStorageRevenueSummary({ monthsBack = 6 } = {}) {
 
   const rawWithdrawalLines = [];
   for (const req of (withdrawalResult.data ?? [])) {
-    const dispatchFallbackDate = dispatchDateByRequestId.get(req.id) ?? null;
-    for (const line of (req.tgd_customer_withdrawal_request_lines ?? [])) {
-      rawWithdrawalLines.push({ ...line, customer_id: req.customer_id, dispatch_fallback_date: dispatchFallbackDate });
-    }
+    rawWithdrawalLines.push(...withdrawalLinesWithDates(req, dispatchCompletedDateByRequestId));
   }
 
   const withdrawalEventsByLine = buildWithdrawalEventsByLine(rawDepositLines, rawWithdrawalLines);
