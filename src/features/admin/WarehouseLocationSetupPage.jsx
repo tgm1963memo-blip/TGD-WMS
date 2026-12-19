@@ -15,7 +15,7 @@ import {
 } from '../../services/warehouseLayoutService.js';
 import { useUserRole } from '../auth/UserRoleProvider.jsx';
 import { parseLocationCode, formatRowLabel, isAisleSide, DEFAULT_AISLE_CAPACITY } from '../../utils/locationCodeUtils.js';
-import { findLocationGroup, rowDisplayLabel, zoneColor } from '../../utils/locationGroupUtils.js';
+import { findLocationGroup, zoneColor } from '../../utils/locationGroupUtils.js';
 import { LocationZonesPanel } from './LocationZonesPanel.jsx';
 import { ExcelImportExportToolbar } from '../../components/customer/ExcelImportExportToolbar.jsx';
 import { listDepositLinesForLocationAssignment, importDepositLineLocationAssignments } from '../../services/customerDepositRequestService.js';
@@ -200,8 +200,8 @@ function LocationRow({ location, zoneCode, onDelete, onEdit, onReset, group = nu
     <div style={{ border: '1px solid #eef2f7', borderRadius: 8, marginBottom: 6, overflow: 'hidden' }}>
       <div style={{ display: 'flex', alignItems: 'center', gap: 12, padding: '8px 12px', background: location.isOccupied ? 'var(--color-warning-soft)' : 'var(--color-surface)', flexWrap: 'wrap' }}>
         <span style={{ fontFamily: 'monospace', fontWeight: 700, fontSize: 13, color: 'var(--color-text-strong)', minWidth: 100 }}>{location.location_code}</span>
-        <span style={{ fontSize: 12, color: group ? zoneColor(group.color).fg : 'var(--color-text-muted)', fontWeight: location.display_name ? 700 : 400, minWidth: 70 }}>
-          {parsed ? rowDisplayLabel(location) : '-'}{group ? ` · ${group.name}` : ''}
+        <span style={{ fontSize: 12, color: group ? zoneColor(group.color).fg : 'var(--color-text-muted)', minWidth: 70 }}>
+          {parsed ? formatRowLabel(parsed.row, parsed.side) : '-'}{group ? ` · ${group.name}` : ''}
         </span>
         <span style={{ fontSize: 12, color: location.isOccupied ? 'var(--color-warning)' : 'var(--color-text-subtle)', flex: 1 }}>
           ใช้ไป {location.usedCount}/{location.capacity} pallet
