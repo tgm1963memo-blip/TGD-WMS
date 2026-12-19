@@ -15,7 +15,7 @@ import { useUserRole } from '../auth/UserRoleProvider.jsx';
 import { supabase } from '../../services/supabaseClient.js';
 import { parseLocationCode, formatRowLabel, isAisleSide } from '../../utils/locationCodeUtils.js';
 import { UnlocatedStockCard } from './UnlocatedStockCard.jsx';
-import { findLocationGroup, rowDisplayLabel, zoneColor } from '../../utils/locationGroupUtils.js';
+import { findLocationGroup, zoneColor } from '../../utils/locationGroupUtils.js';
 
 function formatQty(n) {
   return Number(n || 0).toLocaleString('th-TH', { maximumFractionDigits: 2 });
@@ -155,7 +155,7 @@ function RowBar({ location, onClick, group = null, dimmed = false }) {
       onMouseLeave={(e) => { e.currentTarget.style.background = restBackground; }}
     >
       <span style={{ fontSize: 12, fontWeight: 700, color: isAisle ? AISLE_TEXT : (parsed?.row === 0 ? '#b9660a' : 'var(--color-text-muted)'), width: 72, flexShrink: 0 }}>
-        {parsed ? rowDisplayLabel(location) : '-'}
+        {parsed ? formatRowLabel(parsed.row, parsed.side) : '-'}
       </span>
       <div style={{ flex: 1, height: 8, background: 'var(--color-border-subtle)', borderRadius: 4, overflow: 'hidden' }}>
         <div style={{ height: '100%', width: `${pct}%`, background: color, borderRadius: 4, transition: 'width 0.3s' }} />
@@ -253,8 +253,7 @@ function VirtualRow({ location, onClick, group = null, dimmed = false }) {
   const parsed = parseLocationCode(location.location_code);
   const isAisle = isAisleSide(parsed?.side);
   const isStaging = !isAisle && parsed?.row === 0;
-  const customName = String(location.display_name ?? '').trim();
-  const label = !parsed ? '-' : (customName || (isAisle ? `A-${parsed.row}` : formatRowLabel(parsed.row)));
+  const label = !parsed ? '-' : (isAisle ? `A-${parsed.row}` : formatRowLabel(parsed.row));
   const restBorder = overCapacity ? '#fca5a5' : (isStaging ? '#fcd34d' : (isAisle ? AISLE_BORDER : 'var(--color-border-subtle)'));
   const restBackground = overCapacity
     ? 'var(--color-danger-soft)'
