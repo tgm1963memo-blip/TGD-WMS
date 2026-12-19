@@ -5,6 +5,7 @@ import { insertSoftBreaks } from '../../utils/textWrapUtils.js';
 import { R3_STATUS, compareR3Permit } from '../../utils/r3PermitComparisonUtils.js';
 import { CancelledDocumentWatermark } from './CancelledDocumentWatermark.jsx';
 import { useTransportInfo } from '../../hooks/useTransportInfo.js';
+import { computeLotRemainingAfterWithdrawal } from '../../utils/withdrawalLotRemaining.js';
 
 function fmt(v) { return v != null && v !== '' ? v : '-'; }
 // overflow-wrap/word-break alone don't guarantee a break point in long,
@@ -120,33 +121,9 @@ function CustomerWithdrawalRequestPrintDocumentPage({
     : null;
   const r3Nos = [...new Set(r3PermitItems.map((i) => i.r3_no).filter(Boolean))];
 
-  // lot_remaining_boxes/weight (from tgd_get_customer_stock_balance) only
-  // reflects withdrawals whose request status is already 'COMPLETED' — so
-  // for any withdrawal still in progress, this document's own line hasn't
-  // been subtracted from that figure yet. Printed for staff who need to
-  // know what will be left in the batch *after* fulfilling this document,
-  // so net out this line's own claim (picked, if already picked, else the
-  // requested amount) unless the RPC has already accounted for it.
-  const isBalanceAlreadyNetted = header.status === 'COMPLETED';
-  function remainingAfterThisWithdrawal(line) {
-    if (isBalanceAlreadyNetted) {
-      return { boxes: line.lot_remaining_boxes, weight: line.lot_remaining_weight };
-    }
-    if (line.lot_remaining_boxes == null && line.lot_remaining_weight == null) {
-      return { boxes: null, weight: null };
-    }
-    const claimed = confirmedQty(line);
-    const remainingBoxes = line.lot_remaining_boxes != null ? Math.max(0, line.lot_remaining_boxes - claimed.boxes) : null;
-    // Once this withdrawal's own claim fully depletes the boxes, any
-    // leftover weight is drift between independent scale readings (the
-    // deposit's and this withdrawal's), not real physical stock left in
-    // the lot — zero it too instead of printing a phantom residual (see
-    // the same fix applied to the Movement Ledger's running balance).
-    const remainingWeight = remainingBoxes === 0
-      ? 0
-      : (line.lot_remaining_weight != null ? Math.max(0, line.lot_remaining_weight - claimed.weight) : null);
-    return { boxes: remainingBoxes, weight: remainingWeight };
-  }
+  // What will be left in each line's batch after this document (see the
+  // helper for why earlier rows on the same batch are netted too).
+  const remainingByLine = computeLotRemainingAfterWithdrawal(lines);
 
   const docDate = header.requested_dispatch_date
     ? header.requested_dispatch_date
@@ -350,7 +327,7 @@ function CustomerWithdrawalRequestPrintDocumentPage({
 
         <tbody>
           {lines.length ? lines.map((line, idx) => {
-            const remaining = remainingAfterThisWithdrawal(line);
+            const remaining = remainingByLine[idx];
             const qty = confirmedQty(line);
             return (
             <tr key={line.id ?? `${line.line_no}-${line.customer_product_code}`}>

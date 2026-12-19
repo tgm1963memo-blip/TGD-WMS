@@ -290,6 +290,10 @@ async function attachRemainingLotBalance(lines, customerId, requestId) {
     return {
       ...line,
       location: depositLine.tgd_locations?.location_code ?? line.location ?? null,
+      // Which batch this balance belongs to: lines of the same document
+      // drawing on the same batch share one balance, and the print nets
+      // them against it cumulatively, in order.
+      lot_balance_key: depositLine.id,
       lot_remaining_boxes: Number(balance?.actual_boxes ?? 0),
       lot_remaining_weight: Number(balance?.actual_weight ?? 0),
       resolved_weight_per_box: depositLine.weight_per_box != null ? Number(depositLine.weight_per_box) : null,
