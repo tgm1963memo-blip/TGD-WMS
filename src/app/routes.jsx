@@ -20,6 +20,8 @@ import { UserManagementPage } from '../features/admin/UserManagementPage.jsx';
 import { WarehouseLocationSetupPage } from '../features/admin/WarehouseLocationSetupPage.jsx';
 import { CustomerProductCatalogAdminPage } from '../features/admin/CustomerProductCatalogAdminPage.jsx';
 import { CustomerRequestPolicyAdminPage } from '../features/admin/CustomerRequestPolicyAdminPage.jsx';
+import { DockScheduleSettingsPage } from '../features/admin/DockScheduleSettingsPage.jsx';
+import { DockBoardPage } from '../features/operations/DockBoardPage.jsx';
 import { CustomerProductServiceRatesPage } from '../features/admin/CustomerProductServiceRatesPage.jsx';
 import { RolePermissionsAdminPage } from '../features/admin/RolePermissionsAdminPage.jsx';
 import { OpeningBalanceImportPage } from '../features/admin/OpeningBalanceImportPage.jsx';
@@ -68,6 +70,7 @@ export function AppRoutes() {
             <Route path="/master/customers" element={<CustomersPage />} />
             <Route path="/operations/receiving" element={<ReceivingPage />} />
             <Route path="/operations/receiving/:id" element={<ReceivingDetailPage />} />
+            <Route path="/operations/dock-board" element={<DockBoardPage />} />
             <Route path="/inventory" element={<InventoryBalancePage />} />
             <Route path="/inventory/count" element={<StockCountReviewPage />} />
             <Route path="/inventory/sticker-prints" element={<StickerPrintHistoryPage />} />
@@ -81,6 +84,7 @@ export function AppRoutes() {
             <Route path="/admin/warehouse-locations" element={<WarehouseLocationSetupPage />} />
             <Route path="/admin/customer-products" element={<CustomerProductCatalogAdminPage />} />
             <Route path="/admin/customer-request-policy" element={<CustomerRequestPolicyAdminPage />} />
+            <Route path="/admin/dock-schedule" element={<DockScheduleSettingsPage />} />
             <Route path="/admin/product-service-rates" element={<CustomerProductServiceRatesPage />} />
             <Route path="/admin/role-permissions" element={<RolePermissionsAdminPage />} />
             <Route path="/admin/opening-balance-import" element={<OpeningBalanceImportPage />} />

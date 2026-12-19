@@ -8,6 +8,7 @@ import {
 import { getDepositInventoryLines } from './customerDepositRequestService.js';
 import { readPickedQuantities } from './warehouseLayoutService.js';
 import { chunkArray } from './billingRateEngineService.js';
+import { buildDockSlotRpcParams } from './dockScheduleService.js';
 import { buildPalletCode } from '../utils/locationCodeUtils.js';
 
 const WITHDRAWAL_HEADER_SELECT = [
@@ -318,10 +319,12 @@ export async function createCustomerWithdrawalRequest({
   vehicleRegistration,
   requiresR3Document = false,
   customerId = null,
+  dockSlot = null,
 }) {
   if (!supabase) return missingSupabaseClientResult();
 
   const { data, error } = await supabase.rpc('tgd_create_customer_withdrawal_request', {
+    ...buildDockSlotRpcParams(dockSlot),
     p_requested_dispatch_date: requestedDispatchDate,
     p_delivery_type: deliveryType,
     p_pickup_contact: pickupContact,
@@ -343,10 +346,12 @@ export async function updateCustomerWithdrawalRequestDraft(requestId, {
   note,
   vehicleRegistration,
   requiresR3Document = false,
+  dockSlot = null,
 }) {
   if (!supabase) return missingSupabaseClientResult();
 
   const { data, error } = await supabase.rpc('tgd_update_customer_withdrawal_request_draft', {
+    ...buildDockSlotRpcParams(dockSlot),
     p_request_id: requestId,
     p_requested_dispatch_date: requestedDispatchDate,
     p_delivery_type: deliveryType,

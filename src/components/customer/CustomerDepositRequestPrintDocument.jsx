@@ -5,6 +5,8 @@ import { getTemperatureTypeShortLabel } from '../../utils/temperatureTypeLabels.
 import { CancelledDocumentWatermark } from './CancelledDocumentWatermark.jsx';
 import { insertSoftBreaks } from '../../utils/textWrapUtils.js';
 import { useTransportInfo } from '../../hooks/useTransportInfo.js';
+import { useDockBookingsMap } from './useDockBookingsMap.js';
+import { formatDockBookingLabel } from '../../utils/dockSlotUtils.js';
 
 function fmt(v) { return v != null && v !== '' ? v : '-'; }
 function fmtNum2(v) {
@@ -53,6 +55,7 @@ export function CustomerDepositRequestPrintDocument({
   branding,
 }) {
   const transport = useTransportInfo('CUSTOMER_DEPOSIT_REQUEST', header);
+  const dockBooking = useDockBookingsMap('DEPOSIT', [header?.id])[header?.id] ?? null;
   if (!header) return null;
 
   const t = (key) => getTranslation(key, language);
@@ -179,6 +182,12 @@ export function CustomerDepositRequestPrintDocument({
               <td style={MK}>SEAL NO</td>
               <td style={MV}>{fmt(transport?.seal_no)}</td>
             </tr>
+            {dockBooking ? (
+              <tr>
+                <td style={MK}>DOCK / SLOT</td>
+                <td style={MV} colSpan={3}>{formatDockBookingLabel(dockBooking)}</td>
+              </tr>
+            ) : null}
             <tr>
               <td style={MK}>DRIVER</td>
               <td style={MV} colSpan={3}>{fmt(transport?.driver_name)}</td>

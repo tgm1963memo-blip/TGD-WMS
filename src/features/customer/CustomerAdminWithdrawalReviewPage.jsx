@@ -46,6 +46,9 @@ import { getDocumentBrandingConfig } from '../../services/documentBrandingServic
 import { useTranslation } from '../../i18n/languageProvider.jsx';
 import { formatDocumentDate } from '../../utils/documentDisplayUtils.js';
 import { useUserRole } from '../../features/auth/UserRoleProvider.jsx';
+import { DockBookingControl } from '../../components/customer/DockBookingControl.jsx';
+import { useDockBookingsMap } from '../../components/customer/useDockBookingsMap.js';
+import { formatDockBookingLabel } from '../../utils/dockSlotUtils.js';
 import { hasRoleFunctionWriteAccess } from '../../security/roleFunctionPermissions.js';
 import { mergeWithdrawalRequestsForPrint } from '../../utils/mergeRequestLinesForPrint.js';
 import { exportCustomerWithdrawalDocumentExcel, exportCustomerWithdrawalDocumentFormExcel } from '../../utils/customerWithdrawalLineExcelUtils.js';
@@ -264,6 +267,8 @@ export function CustomerAdminWithdrawalReviewPage() {
   }
 
   const { sortedData, requestSort, getSortIndicator } = useTableSort(filteredRows);
+  const [dockRefreshKey, setDockRefreshKey] = useState(0);
+  const dockBookings = useDockBookingsMap('WITHDRAWAL', rows.map((r) => r.id), dockRefreshKey);
   const statusFilterSummary = filterStatuses.length
     ? `${filterStatuses.length} สถานะ`
     : '-- สถานะทุกรายการ --';
@@ -1247,6 +1252,7 @@ export function CustomerAdminWithdrawalReviewPage() {
                 <th onClick={() => requestSort('customer_id')} style={{ cursor: 'pointer' }}>ลูกค้า {getSortIndicator('customer_id')}</th>
                 <th onClick={() => requestSort('status')} style={{ cursor: 'pointer' }}>{t('customer_col_status')} {getSortIndicator('status')}</th>
                 <th>{t('customer_field_requested_dispatch_date')}</th>
+                <th>ประตู · เวลา</th>
                 <th>{t('customer_field_note')}</th>
                 <th>{t('catalog_col_actions')}</th>
               </tr>
@@ -1275,6 +1281,9 @@ export function CustomerAdminWithdrawalReviewPage() {
                     </span>
                   </td>
                   <td className="cell-nowrap">{formatDocumentDate(row.requested_dispatch_date, { dateOnly: true })}</td>
+                  <td className="cell-nowrap">
+                    {dockBookings[row.id] ? <span className="dock-slot-chip">{formatDockBookingLabel(dockBookings[row.id])}</span> : '-'}
+                  </td>
                   <td style={{ maxWidth: 280, whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>{row.note?.trim() || '-'}</td>
                   <td>
                     <button
@@ -1288,7 +1297,7 @@ export function CustomerAdminWithdrawalReviewPage() {
                   </td>
                 </tr>
               )) : (
-                <tr><td colSpan={7}>{t('admin_withdrawal_review_empty')}</td></tr>
+                <tr><td colSpan={8}>{t('admin_withdrawal_review_empty')}</td></tr>
               )}
             </tbody>
           </table>
@@ -1431,6 +1440,15 @@ export function CustomerAdminWithdrawalReviewPage() {
                   <div className="form-helper">โดย {selected.confirmed_dispatch_by_email}</div>
                 ) : null}
               </div>
+              <DockBookingControl
+                key={`dock-${selected.id}`}
+                type="WITHDRAWAL"
+                requestId={selected.id}
+                requestDate={String(selected.confirmed_dispatch_date ?? selected.requested_dispatch_date ?? '').slice(0, 10)}
+                userRole={userRole}
+                canWrite={canWrite && !['CANCELLED', 'REJECTED', 'ADMIN_REJECTED'].includes(selected.status)}
+                onChanged={() => setDockRefreshKey((key) => key + 1)}
+              />
               <div>
                 <div className="form-label">{t('customer_field_note')}</div>
                 <div style={{ whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>{selected.note?.trim() || '-'}</div>

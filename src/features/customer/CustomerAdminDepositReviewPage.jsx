@@ -48,6 +48,9 @@ import { useA5StickerPrint } from '../../components/sticker/A5StickerPrint.jsx';
 import { StickerPrintBadge, useStickerPrintSummary } from '../../components/sticker/StickerPrintHistory.jsx';
 import { listCustomerProducts } from '../../services/customerProductCatalogService.js';
 import { exportCustomerDepositDocumentExcel, exportCustomerDepositDocumentFormExcel } from '../../utils/customerDepositLineExcelUtils.js';
+import { DockBookingControl } from '../../components/customer/DockBookingControl.jsx';
+import { useDockBookingsMap } from '../../components/customer/useDockBookingsMap.js';
+import { formatDockBookingLabel } from '../../utils/dockSlotUtils.js';
 
 const REVIEW_STATUSES = [
   'SUBMITTED_BY_CUSTOMER',
@@ -132,6 +135,8 @@ export function CustomerAdminDepositReviewPage() {
   });
 
   const { sortedData, requestSort, getSortIndicator } = useTableSort(filteredRows);
+  const [dockRefreshKey, setDockRefreshKey] = useState(0);
+  const dockBookings = useDockBookingsMap('DEPOSIT', rows.map((r) => r.id), dockRefreshKey);
 
   useEffect(() => {
     let active = true;
@@ -697,6 +702,7 @@ export function CustomerAdminDepositReviewPage() {
                 <th onClick={() => requestSort('customer_id')} style={{ cursor: 'pointer' }}>ลูกค้า {getSortIndicator('customer_id')}</th>
                 <th onClick={() => requestSort('status')} style={{ cursor: 'pointer' }}>{t('customer_col_status')} {getSortIndicator('status')}</th>
                 <th onClick={() => requestSort('expected_arrival_date')} style={{ cursor: 'pointer' }}>{t('customer_field_expected_arrival_date')} {getSortIndicator('expected_arrival_date')}</th>
+                <th>ประตู · เวลา</th>
                 <th>{t('customer_field_contact_name')}</th>
                 <th>เบอร์โทรผู้ติดต่อ</th>
                 <th>หมายเหตุ</th>
@@ -723,6 +729,9 @@ export function CustomerAdminDepositReviewPage() {
                     </span>
                   </td>
                   <td>{formatDocumentDate(row.expected_arrival_date, { dateOnly: true })}</td>
+                  <td className="admin-deposit-review-table__compact-cell">
+                    {dockBookings[row.id] ? <span className="dock-slot-chip">{formatDockBookingLabel(dockBookings[row.id])}</span> : '-'}
+                  </td>
                   <td className="admin-deposit-review-table__compact-cell">{row.contact_name ?? '-'}</td>
                   <td className="admin-deposit-review-table__compact-cell">{row.contact_phone ?? '-'}</td>
                   <td className="admin-deposit-review-table__note-cell" title={row.note || ''}>{row.note || '-'}</td>
@@ -738,7 +747,7 @@ export function CustomerAdminDepositReviewPage() {
                   </td>
                 </tr>
               )) : (
-                <tr><td colSpan={9}>{t('admin_deposit_review_empty')}</td></tr>
+                <tr><td colSpan={10}>{t('admin_deposit_review_empty')}</td></tr>
               )}
             </tbody>
           </table>
@@ -824,6 +833,15 @@ export function CustomerAdminDepositReviewPage() {
                 <div className="form-label">{t('customer_field_expected_arrival_date')}</div>
                 <div>{formatDocumentDate(selected.expected_arrival_date, { dateOnly: true })}</div>
               </div>
+              <DockBookingControl
+                key={`dock-${selected.id}`}
+                type="DEPOSIT"
+                requestId={selected.id}
+                requestDate={selected.expected_arrival_date}
+                userRole={userRole}
+                canWrite={canWrite && !['CANCELLED', 'REJECTED', 'ADMIN_REJECTED'].includes(selected.status)}
+                onChanged={() => setDockRefreshKey((key) => key + 1)}
+              />
               <div>
                 <div className="form-label">{t('customer_field_contact_name')}</div>
                 <div>{selected.contact_name ?? '-'}</div>

@@ -16,6 +16,7 @@ const WAREHOUSE_ADMIN_NAV_GROUPS = Object.freeze([
 ]);
 const WAREHOUSE_ADMIN_NAV_KEYS = Object.freeze([
   'receiving',
+  'dock_board',
   'withdrawal_request',
   'stock_balance',
   'stock_count_review',
@@ -24,6 +25,7 @@ const WAREHOUSE_ADMIN_NAV_KEYS = Object.freeze([
 
 const WAREHOUSE_ADMIN_ROUTE_PREFIXES = Object.freeze([
   '/operations/receiving',
+  '/operations/dock-board',
   '/inventory',
   '/customer/admin/deposit-review',
   '/customer/admin/withdrawal-review',
