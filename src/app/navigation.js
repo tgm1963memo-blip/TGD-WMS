@@ -17,6 +17,7 @@ export const navigationGroups = [
     key: 'inbound_management',
     items: [
       { label: 'การรับเข้าสินค้า', key: 'receiving', path: '/operations/receiving' },
+      { label: 'ตารางประตูรายวัน', key: 'dock_board', path: '/operations/dock-board', testId: 'dock-board-menu-item' },
     ],
   },
   {
@@ -132,6 +133,7 @@ export const navigationGroups = [
       { label: 'User Management', key: 'user_management', path: '/admin/users', testId: 'user-management-menu-item' },
       { label: 'Customer Product Catalog', key: 'customer_product_catalog_admin', path: '/admin/customer-products', testId: 'customer-product-catalog-admin-menu-item' },
       { label: 'Customer Request Policy', key: 'customer_request_policy_admin', path: '/admin/customer-request-policy', testId: 'customer-request-policy-admin-menu-item' },
+      { label: 'ประตูและเวลารับรถ', key: 'dock_schedule_admin', path: '/admin/dock-schedule', testId: 'dock-schedule-admin-menu-item' },
       { label: 'อัตราค่าบริการตามสินค้า', key: 'product_service_rates_admin', path: '/admin/product-service-rates' },
       { label: 'สิทธิ์และบทบาท', key: 'role_permissions_admin', path: '/admin/role-permissions' },
       { label: 'นำเข้ายอดสินค้าเริ่มต้น', key: 'opening_balance_import', path: '/admin/opening-balance-import' },

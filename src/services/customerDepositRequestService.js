@@ -6,6 +6,7 @@ import {
   toNullableText,
 } from './customerPortalServiceUtils.js';
 import { chunkArray } from './billingRateEngineService.js';
+import { buildDockSlotRpcParams } from './dockScheduleService.js';
 import { buildPalletCode } from '../utils/locationCodeUtils.js';
 import { toDepositLineUpsertPayload } from '../utils/customerDepositPackCalcUtils.js';
 
@@ -495,10 +496,12 @@ export async function createCustomerDepositRequest({
   arrivalTime,
   requiresR3Document = false,
   customerId = null,
+  dockSlot = null,
 }) {
   if (!supabase) return missingSupabaseClientResult();
 
   const { data, error } = await supabase.rpc('tgd_create_customer_deposit_request', {
+    ...buildDockSlotRpcParams(dockSlot),
     p_expected_arrival_date: expectedArrivalDate,
     p_contact_name: contactName,
     p_contact_phone: contactPhone,
@@ -520,10 +523,12 @@ export async function updateCustomerDepositRequestDraft(requestId, {
   vehicleRegistration,
   arrivalTime,
   requiresR3Document = false,
+  dockSlot = null,
 }) {
   if (!supabase) return missingSupabaseClientResult();
 
   const { data, error } = await supabase.rpc('tgd_update_customer_deposit_request_draft', {
+    ...buildDockSlotRpcParams(dockSlot),
     p_request_id: requestId,
     p_expected_arrival_date: expectedArrivalDate,
     p_contact_name: contactName,

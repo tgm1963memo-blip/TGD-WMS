@@ -68,6 +68,19 @@ import { HandheldInstallPrompt } from './HandheldInstallPrompt.jsx';
 import { OfflineQueueBanner } from './OfflineQueueBanner.jsx';
 import { LOCATION_UPDATE_ACTION_TYPE, drainOfflineQueue, useOfflineQueueDrain } from './offlineQueueSync.js';
 import { HandheldLoginPage } from './HandheldLoginPage.jsx';
+import { useDockBookingsMap } from '../../components/customer/useDockBookingsMap.js';
+import { formatDockBookingLabel } from '../../utils/dockSlotUtils.js';
+
+// Same day first, then by booked dock time; requests with no slot go last in their day.
+function sortDocsByDockSlot(docs, dateOf, bookings) {
+  return [...docs].sort((a, b) => {
+    const byDate = String(dateOf(a) ?? '').localeCompare(String(dateOf(b) ?? ''));
+    if (byDate !== 0) return byDate;
+    const sa = bookings[a.id]?.start_time ?? '99:99';
+    const sb = bookings[b.id]?.start_time ?? '99:99';
+    return sa.localeCompare(sb);
+  });
+}
 
 // ── Qty input row ─────────────────────────────────────────────
 // weightPerBox/weightLocked/onToggleWeightLock are optional: when a
@@ -214,7 +227,7 @@ function LineListItem({ line, index, isDone, doneLabel, onSelect }) {
 }
 
 // ── Doc card ──────────────────────────────────────────────────
-function DocCard({ onClick, docNo, statusLabel, statusColor, dateStr, subText, customerName, lotText, expText }) {
+function DocCard({ onClick, docNo, statusLabel, statusColor, dateStr, subText, customerName, lotText, expText, dockText }) {
   const hasBadges = Boolean(lotText || expText);
   return (
     // Use div+role instead of <button> — mobile browsers clip button height when content grows dynamically
@@ -245,6 +258,7 @@ function DocCard({ onClick, docNo, statusLabel, statusColor, dateStr, subText, c
       )}
       <div style={{ display: 'flex', gap: 14, alignItems: 'center', flexWrap: 'wrap', width: '100%' }}>
         <span style={{ fontSize: 13, color: C.textSec, fontWeight: 500, lineHeight: 1.5 }}>{dateStr}</span>
+        {dockText && <span style={{ fontSize: 13, color: C.text, fontWeight: 700, background: '#e2eef7', borderRadius: 8, padding: '2px 10px', lineHeight: 1.5, fontVariantNumeric: 'tabular-nums' }}>{dockText}</span>}
         {subText && <span style={{ fontSize: 13, color: C.muted, fontWeight: 500, lineHeight: 1.5, wordBreak: 'break-word' }}>· {subText}</span>}
       </div>
       {hasBadges && (
@@ -292,6 +306,7 @@ function SortDropdown({ sortType, setSortType }) {
 function ReceivingWorkflow({ onBack, t }) {
   const { activeProfile } = useHandheldAuth();
   const [docs, setDocs] = useState([]);
+  const dockBookings = useDockBookingsMap('DEPOSIT', docs.map((d) => d.id));
   const [docsLoading, setDocsLoading] = useState(true);
   const [docLineSummary, setDocLineSummary] = useState({});
   const [filterCustomer, setFilterCustomer] = useState('');
@@ -637,13 +652,13 @@ function ReceivingWorkflow({ onBack, t }) {
         .filter((c) => c.id)
         .map((c) => [c.id, c])
     ).values()];
-    const filteredDocs = docs.filter((d) => {
+    const filteredDocs = sortDocsByDockSlot(docs.filter((d) => {
       if (filterCustomer && d.customer_id !== filterCustomer) return false;
       const date = d.expected_arrival_date ?? '';
       if (filterDateFrom && date < filterDateFrom) return false;
       if (filterDateTo && date > filterDateTo) return false;
       return true;
-    });
+    }), (d) => d.expected_arrival_date, dockBookings);
     const hasFilter = filterCustomer || filterDateFrom || filterDateTo;
     return (
       <div style={{ background: C.bg, minHeight: 'var(--handheld-screen-height)', display: 'flex', justifyContent: 'center' }}>
@@ -715,6 +730,7 @@ function ReceivingWorkflow({ onBack, t }) {
                     statusLabel={getDepositStatusLabel(doc.status, t)}
                     statusColor={doc.status === 'ADMIN_ACCEPTED' ? C.receiveAccent : doc.status === 'ADMIN_RECOUNT_REQUESTED' ? C.warning ?? '#d97706' : C.green}
                     dateStr={doc.expected_arrival_date ?? '-'}
+                    dockText={dockBookings[doc.id] ? formatDockBookingLabel(dockBookings[doc.id]) : null}
                     subText={doc.contact_name}
                     customerName={doc.customer?.customer_name || doc.customer?.name || null}
                     lotText={uniqueLots.length ? uniqueLots.join(', ') : null}
@@ -1240,6 +1256,7 @@ function PickingWorkflow({ onBack, t }) {
   const [dispatchConfirmOpen, setDispatchConfirmOpen] = useState(false);
   const { activeProfile } = useHandheldAuth();
   const [docs, setDocs] = useState([]);
+  const dockBookings = useDockBookingsMap('WITHDRAWAL', docs.map((d) => d.id));
   const [docsLoading, setDocsLoading] = useState(true);
   const [docLineSummary, setDocLineSummary] = useState({});
   const [filterCustomer, setFilterCustomer] = useState('');
@@ -1588,13 +1605,13 @@ function PickingWorkflow({ onBack, t }) {
               docs.map((d) => ({ id: d.customer_id, name: d.customer?.customer_name || d.customer?.name || d.customer_id }))
                 .filter((c) => c.id).map((c) => [c.id, c])
             ).values()];
-            const filteredDocs = docs.filter((d) => {
+            const filteredDocs = sortDocsByDockSlot(docs.filter((d) => {
               if (filterCustomer && d.customer_id !== filterCustomer) return false;
               const date = d.confirmed_dispatch_date ?? d.requested_dispatch_date ?? '';
               if (filterDateFrom && date < filterDateFrom) return false;
               if (filterDateTo && date > filterDateTo) return false;
               return true;
-            });
+            }), (d) => d.confirmed_dispatch_date ?? d.requested_dispatch_date, dockBookings);
             const hasFilter = filterCustomer || filterDateFrom || filterDateTo;
             return (
               <>
@@ -1644,6 +1661,7 @@ function PickingWorkflow({ onBack, t }) {
                           statusLabel={getWithdrawalStatusLabel(doc.status, t)}
                           statusColor={C.pickAccent}
                           dateStr={doc.confirmed_dispatch_date ?? doc.requested_dispatch_date ?? '-'}
+                          dockText={dockBookings[doc.id] ? formatDockBookingLabel(dockBookings[doc.id]) : null}
                           subText={doc.delivery_type}
                           customerName={doc.customer?.customer_name || doc.customer?.name || null}
                           lotText={uniqueLots.length ? uniqueLots.join(', ') : null}

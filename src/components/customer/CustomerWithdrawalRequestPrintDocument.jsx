@@ -5,6 +5,8 @@ import { insertSoftBreaks } from '../../utils/textWrapUtils.js';
 import { R3_STATUS, compareR3Permit } from '../../utils/r3PermitComparisonUtils.js';
 import { CancelledDocumentWatermark } from './CancelledDocumentWatermark.jsx';
 import { useTransportInfo } from '../../hooks/useTransportInfo.js';
+import { useDockBookingsMap } from './useDockBookingsMap.js';
+import { formatDockBookingLabel } from '../../utils/dockSlotUtils.js';
 import { computeLotRemainingAfterWithdrawal } from '../../utils/withdrawalLotRemaining.js';
 
 function fmt(v) { return v != null && v !== '' ? v : '-'; }
@@ -88,6 +90,7 @@ function CustomerWithdrawalRequestPrintDocumentPage({
   r3CatalogMap = null,
 }) {
   const transport = useTransportInfo('CUSTOMER_WITHDRAWAL_REQUEST', header);
+  const dockBooking = useDockBookingsMap('WITHDRAWAL', [header?.id])[header?.id] ?? null;
   if (!header) return null;
 
   const t = (key) => getTranslation(key, language);
@@ -242,6 +245,12 @@ function CustomerWithdrawalRequestPrintDocumentPage({
               <td style={META_KEY}>PICKUP CONTACT</td>
               <td style={META_VAL}>{fmt(header.pickup_contact)}</td>
             </tr>
+            {dockBooking ? (
+              <tr>
+                <td style={META_KEY}>DOCK / SLOT</td>
+                <td style={META_VAL} colSpan={3}>{formatDockBookingLabel(dockBooking)}</td>
+              </tr>
+            ) : null}
             <tr>
               <td style={META_KEY}>SEAL NO</td>
               <td style={META_VAL}>{fmt(transport?.seal_no)}</td>

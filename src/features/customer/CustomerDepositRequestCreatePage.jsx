@@ -55,6 +55,9 @@ import { useCustomerPortalProfile } from './useCustomerPortalProfile.js';
 import { useTranslation } from '../../i18n/languageProvider.jsx';
 import { uploadCustomerDocumentAttachments } from '../../services/customerDocumentAttachmentService.js';
 import { R3AttachmentDownloadPanel } from '../../components/customer/R3AttachmentDownloadPanel.jsx';
+import { DockSlotPicker } from '../../components/common/DockSlotPicker.jsx';
+import { getActiveDockBookingsForRequests } from '../../services/dockScheduleService.js';
+import { getDockErrorMessage, isDockSlotTakenError } from '../../utils/dockSlotUtils.js';
 
 const MAX_ATTACHMENT_SIZE = 10 * 1024 * 1024;
 
@@ -106,6 +109,12 @@ export function CustomerDepositRequestCreatePage() {
   const [copySourceNo, setCopySourceNo] = useState('');
   const [copyLoading, setCopyLoading] = useState(Boolean(copyFromId) || Boolean(editId));
   const [copyError, setCopyError] = useState('');
+  // Dock door + time slot (tgd_dock_bookings). dockBookingEnabled comes from
+  // the availability call, so the old free-text arrival time shows only while
+  // the warehouse has slot booking switched off.
+  const [dockSlot, setDockSlot] = useState(null);
+  const [dockBookingEnabled, setDockBookingEnabled] = useState(false);
+  const [dockRefreshKey, setDockRefreshKey] = useState(0);
 
   useEffect(() => {
     let active = true;
@@ -202,6 +211,16 @@ export function CustomerDepositRequestCreatePage() {
         const sourceLines = linesResult.data ?? [];
         setCatalogProducts(catalogRows);
         setHeader(mapDepositHeaderForCopy(headerResult.data));
+
+        const bookingResult = await getActiveDockBookingsForRequests('DEPOSIT', [editId]);
+        if (!active) return;
+        const booking = bookingResult.data?.[editId];
+        setDockSlot(booking ? {
+          doorId: booking.door_id,
+          start: booking.start_time,
+          end: booking.end_time,
+          doorName: booking.door_display_name,
+        } : null);
 
         const editLines = sourceLines.map((line, index) => {
           const resolvedCatalogId = resolveCatalogProductId(line, catalogRows);
@@ -452,7 +471,25 @@ export function CustomerDepositRequestCreatePage() {
       return;
     }
 
+    if (dockBookingEnabled && !isRequestProxy && !dockSlot) {
+      setSubmitError('กรุณาเลือกประตูและช่วงเวลาที่จะนำสินค้าเข้า');
+      return;
+    }
+
     setSubmitting(true);
+
+    // Once the request exists, a failure further down must not lead the retry
+    // into creating a second request (it would also hold a second dock slot).
+    const keepAsDraftAfterFailure = (createdId) => {
+      if (!isEditMode && createdId) navigate(`/customer/deposit-request/new?editId=${createdId}`, { replace: true });
+    };
+    const showHeaderError = (error) => {
+      if (isDockSlotTakenError(error)) {
+        setDockSlot(null);
+        setDockRefreshKey((key) => key + 1);
+      }
+      setSubmitError(getDockErrorMessage(error) ?? error.message ?? t('customer_portal_load_error'));
+    };
 
     let requestId;
 
@@ -465,11 +502,12 @@ export function CustomerDepositRequestCreatePage() {
         vehicleRegistration: header.vehicle_registration,
         arrivalTime: header.arrival_time,
         requiresR3Document: header.requires_r3_document,
+        dockSlot,
       });
 
       if (updateResult.error) {
         setSubmitting(false);
-        setSubmitError(updateResult.error.message ?? t('customer_portal_load_error'));
+        showHeaderError(updateResult.error);
         return;
       }
 
@@ -484,11 +522,12 @@ export function CustomerDepositRequestCreatePage() {
         arrivalTime: header.arrival_time,
         requiresR3Document: header.requires_r3_document,
         customerId: isRequestProxy ? proxyCustomerId : null,
+        dockSlot,
       });
 
       if (createResult.error) {
         setSubmitting(false);
-        setSubmitError(createResult.error.message ?? t('customer_portal_load_error'));
+        showHeaderError(createResult.error);
         return;
       }
 
@@ -511,6 +550,7 @@ export function CustomerDepositRequestCreatePage() {
         setSubmitting(false);
         const rawMessage = lineResult.error.message ?? t('customer_portal_load_error');
         setSubmitError(`รายการที่ ${displayRowNo(line)}: ${rawMessage}`);
+        keepAsDraftAfterFailure(requestId);
         return;
       }
 
@@ -585,6 +625,7 @@ export function CustomerDepositRequestCreatePage() {
 
     if (submitResult.error) {
       setSubmitError(submitResult.error.message ?? t('customer_portal_load_error'));
+      keepAsDraftAfterFailure(requestId);
       return;
     }
 
@@ -763,10 +804,12 @@ export function CustomerDepositRequestCreatePage() {
             <span>{t('customer_field_vehicle_registration')}</span>
             <input className="form-control" data-testid="customer-deposit-vehicle-registration" onChange={(e) => updateHeaderField('vehicle_registration', e.target.value)} value={header.vehicle_registration} />
           </label>
-          <label className="form-field">
-            <span>{t('customer_field_arrival_time')}</span>
-            <input className="form-control" data-testid="customer-deposit-arrival-time" onChange={(e) => updateHeaderField('arrival_time', e.target.value)} type="time" value={header.arrival_time} />
-          </label>
+          {dockBookingEnabled ? null : (
+            <label className="form-field">
+              <span>{t('customer_field_arrival_time')}</span>
+              <input className="form-control" data-testid="customer-deposit-arrival-time" onChange={(e) => updateHeaderField('arrival_time', e.target.value)} type="time" value={header.arrival_time} />
+            </label>
+          )}
           <label className="form-field form-field-span-2">
             <span>{t('customer_field_note')}</span>
             <textarea className="form-control" onChange={(e) => updateHeaderField('note', e.target.value)} rows={3} value={header.note} />
@@ -784,6 +827,21 @@ export function CustomerDepositRequestCreatePage() {
             </span>
           </label>
         </div>
+
+        <section className={dockBookingEnabled ? 'dock-slot-section' : undefined} aria-label="ประตูและเวลานำสินค้าเข้า">
+          {dockBookingEnabled ? <h3>ประตูและเวลานำสินค้าเข้า</h3> : null}
+          <DockSlotPicker
+            type="DEPOSIT"
+            date={header.expected_arrival_date}
+            value={dockSlot}
+            onChange={setDockSlot}
+            excludeRequestId={isEditMode ? editId : null}
+            required={!isRequestProxy}
+            refreshKey={dockRefreshKey}
+            onAvailabilityLoaded={({ bookingEnabled }) => setDockBookingEnabled(bookingEnabled)}
+            testIdPrefix="customer-deposit-dock"
+          />
+        </section>
 
         {isEditMode ? (
           <R3AttachmentDownloadPanel documentType="CUSTOMER_DEPOSIT_REQUEST" documentId={editId} />

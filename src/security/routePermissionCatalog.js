@@ -23,6 +23,8 @@ export const ROUTE_PERMISSION_CATALOG = [
   { route_path: '/admin/users', route_name: 'UserManagementPage', permission_area: 'user_management', minimum_role: 'admin', access_level: 'admin', notes: '' },
   { route_path: '/admin/customer-products', route_name: 'CustomerProductCatalogAdminPage', permission_area: 'customer_catalog', minimum_role: 'admin', access_level: 'write', notes: '' },
   { route_path: '/admin/customer-request-policy', route_name: 'CustomerRequestPolicyAdminPage', permission_area: 'admin', minimum_role: 'admin', access_level: 'admin', notes: '' },
+  { route_path: '/admin/dock-schedule', route_name: 'DockScheduleSettingsPage', permission_area: 'admin', minimum_role: 'admin', access_level: 'admin', notes: 'Dock doors, slot length per door, working hours; the RPCs also accept warehouse_manager/warehouse_admin' },
+  { route_path: '/operations/dock-board', route_name: 'DockBoardPage', permission_area: 'receiving', minimum_role: 'warehouse_admin', access_level: 'read', notes: 'Daily dock door x time board for deposit and withdrawal bookings' },
   { route_path: '/admin/product-service-rates', route_name: 'CustomerProductServiceRatesPage', permission_area: 'admin', minimum_role: 'admin', access_level: 'admin', notes: '' },
   { route_path: '/admin/role-permissions', route_name: 'RolePermissionsAdminPage', permission_area: 'user_management', minimum_role: 'admin', access_level: 'admin', notes: '' },
   { route_path: '/admin/auth-readiness', route_name: 'AuthReadinessPage', permission_area: 'admin', minimum_role: 'admin', access_level: 'admin', notes: '' },

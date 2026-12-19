@@ -54,6 +54,9 @@ import {
 import { CustomerRequestCustomerPicker } from '../../components/customer/CustomerRequestCustomerPicker.jsx';
 import { useCustomerPortalProfile } from './useCustomerPortalProfile.js';
 import { useTranslation } from '../../i18n/languageProvider.jsx';
+import { DockSlotPicker } from '../../components/common/DockSlotPicker.jsx';
+import { getActiveDockBookingsForRequests } from '../../services/dockScheduleService.js';
+import { getDockErrorMessage, isDockSlotTakenError } from '../../utils/dockSlotUtils.js';
 
 // Bounds a manually-typed dispatch date to a plausible near-term window — catches
 // a mistyped year (e.g. 2027 instead of 2026) before it saves, since a real
@@ -117,6 +120,10 @@ export function CustomerWithdrawalRequestCreatePage() {
   const [copySourceNo, setCopySourceNo] = useState('');
   const [copyLoading, setCopyLoading] = useState(Boolean(copyFromId) || Boolean(editId));
   const [copyError, setCopyError] = useState('');
+  // Dock door + time slot (tgd_dock_bookings); see DockSlotPicker.
+  const [dockSlot, setDockSlot] = useState(null);
+  const [dockBookingEnabled, setDockBookingEnabled] = useState(false);
+  const [dockRefreshKey, setDockRefreshKey] = useState(0);
   const [editStatus, setEditStatus] = useState(null);
 
   useEffect(() => {
@@ -216,6 +223,16 @@ export function CustomerWithdrawalRequestCreatePage() {
         });
 
         setHeader(mapWithdrawalHeaderForCopy(headerResult.data));
+
+        const bookingResult = await getActiveDockBookingsForRequests('WITHDRAWAL', [editId]);
+        if (!active) return;
+        const booking = bookingResult.data?.[editId];
+        setDockSlot(booking ? {
+          doorId: booking.door_id,
+          start: booking.start_time,
+          end: booking.end_time,
+          doorName: booking.door_display_name,
+        } : null);
 
         const editLines = sourceLines.map((line, index) => ({
           key: index + 1,
@@ -477,6 +494,18 @@ export function CustomerWithdrawalRequestCreatePage() {
     if (submittingRef.current) return;
     submittingRef.current = true;
     setSubmitError('');
+    // Set once a new request exists; if a later step fails, the form switches
+    // to editing that draft so a retry does not create a second request (which
+    // would also hold a second dock slot).
+    let createdRequestId = null;
+    let navigatedAway = false;
+    const showHeaderError = (error) => {
+      if (isDockSlotTakenError(error)) {
+        setDockSlot(null);
+        setDockRefreshKey((key) => key + 1);
+      }
+      setSubmitError(getDockErrorMessage(error) ?? error.message ?? t('customer_portal_load_error'));
+    };
 
     try {
       if (!canWriteCustomerRequests) {
@@ -564,6 +593,11 @@ export function CustomerWithdrawalRequestCreatePage() {
         }
       }
 
+      if (dockBookingEnabled && !isRequestProxy && !dockSlot) {
+        setSubmitError('กรุณาเลือกประตูและช่วงเวลาที่จะมารับสินค้า');
+        return;
+      }
+
       setSubmitting(true);
 
       let requestId;
@@ -577,10 +611,11 @@ export function CustomerWithdrawalRequestCreatePage() {
           note: header.note,
           vehicleRegistration: header.vehicle_registration,
           requiresR3Document: header.requires_r3_document,
+          dockSlot,
         });
 
         if (updateResult.error) {
-          setSubmitError(updateResult.error.message ?? t('customer_portal_load_error'));
+          showHeaderError(updateResult.error);
           return;
         }
 
@@ -595,14 +630,16 @@ export function CustomerWithdrawalRequestCreatePage() {
           vehicleRegistration: header.vehicle_registration,
           requiresR3Document: header.requires_r3_document,
           customerId: isRequestProxy ? proxyCustomerId : null,
+          dockSlot,
         });
 
         if (createResult.error) {
-          setSubmitError(createResult.error.message ?? t('customer_portal_load_error'));
+          showHeaderError(createResult.error);
           return;
         }
 
         requestId = createResult.data?.id;
+        createdRequestId = requestId ?? null;
 
         if (!requestId) {
           setSubmitError('ไม่สามารถสร้างคำขอได้ กรุณาลองใหม่');
@@ -732,6 +769,7 @@ export function CustomerWithdrawalRequestCreatePage() {
       }
 
       if (!shouldSubmit) {
+        navigatedAway = true;
         navigate(`/customer/withdrawal-request/new?editId=${requestId}`, { replace: true });
         return;
       }
@@ -743,10 +781,14 @@ export function CustomerWithdrawalRequestCreatePage() {
         return;
       }
 
+      navigatedAway = true;
       navigate('/customer/withdrawal-request');
     } finally {
       submittingRef.current = false;
       setSubmitting(false);
+      if (createdRequestId && !isEditMode && !navigatedAway) {
+        navigate(`/customer/withdrawal-request/new?editId=${createdRequestId}`, { replace: true });
+      }
     }
   }
 
@@ -902,6 +944,20 @@ export function CustomerWithdrawalRequestCreatePage() {
             <span>{t('customer_field_note')}</span>
             <textarea className="form-control" onChange={(e) => updateHeaderField('note', e.target.value)} rows={3} value={header.note} />
           </label>
+          <section className={dockBookingEnabled ? 'form-field-span-2 dock-slot-section' : 'form-field-span-2'} aria-label="ประตูและเวลามารับสินค้า">
+            {dockBookingEnabled ? <h3>ประตูและเวลามารับสินค้า</h3> : null}
+            <DockSlotPicker
+              type="WITHDRAWAL"
+              date={header.requested_dispatch_date}
+              value={dockSlot}
+              onChange={setDockSlot}
+              excludeRequestId={isEditMode ? editId : null}
+              required={!isRequestProxy}
+              refreshKey={dockRefreshKey}
+              onAvailabilityLoaded={({ bookingEnabled }) => setDockBookingEnabled(bookingEnabled)}
+              testIdPrefix="customer-withdrawal-dock"
+            />
+          </section>
           <label className="form-field-span-2 form-checkbox-field">
             <input
               type="checkbox"
